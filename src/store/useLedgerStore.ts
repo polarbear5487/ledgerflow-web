@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { validateBackup } from './backup';
 import type {
   Account,
   AppSettings,
@@ -16,7 +17,7 @@ function seedDefaultCategories(): Category[] {
     '現金', '銀行帳戶', '信用卡', '股票', 'ETF', '加密貨幣',
     '房地產', '汽車', '收藏品', '房貸', '貸款', '信用卡債',
   ];
-  const txNames = ['餐飲', '交通', '購物', '居住', '娛樂', '醫療', '日用', '薪資', '投資收益'];
+  const txNames = ['餐飲', '交通', '購物', '居住', '娛樂', '醫療', '日用', '薪資', '投資收益', '課程', '買菜', '自由接案', '禮物'];
 
   return [
     ...accNames.map((name, idx) => ({
@@ -65,31 +66,42 @@ function createInitialStore(): LedgerStoreData {
   };
 }
 
-function loadStore(): LedgerStoreData {
+function loadStore() {
+  const empty = createInitialStore();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createInitialStore();
+    if (raw === null) return { data: empty, readError: false };
     const parsed = JSON.parse(raw) as LedgerStoreData;
-    if (!parsed || !Array.isArray(parsed.accounts)) return createInitialStore();
-    if (!parsed.categories || parsed.categories.length === 0) {
-      parsed.categories = seedDefaultCategories();
+    if (!Array.isArray(parsed?.accounts) || !Array.isArray(parsed.transactions) || !parsed.settings) {
+      throw new Error('帳本格式錯誤');
     }
-    return parsed;
+    const categories = parsed.categories?.length ? parsed.categories : empty.categories;
+    // 只為舊版的預設分類補上新捷徑，保留所有既有 ID。
+    const extra = empty.categories.filter((c) =>
+      c.scope === 'transaction' && c.sortOrder >= 9 &&
+      !categories.some((item) => item.id === c.id || item.name === c.name)
+    );
+    const data = { ...empty, ...parsed, categories: [...categories, ...extra] };
+    return { data, readError: false };
   } catch {
-    return createInitialStore();
+    // 不可將讀取失敗誤判為全新的帳本，否則下一次寫入會覆蓋原檔。
+    return { data: empty, readError: true };
   }
 }
 
 export function useLedgerStore() {
-  const [data, setData] = useState<LedgerStoreData>(loadStore);
-
+  const [initial] = useState(loadStore);
+  const [data, setData] = useState(initial.data);
+  const [writeFailed, setWriteFailed] = useState(false);
   useEffect(() => {
+    if (initial.readError) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      setWriteFailed(false);
     } catch {
-      // Ignore quota errors in restricted browsing modes
+      setWriteFailed(true);
     }
-  }, [data]);
+  }, [data, initial.readError]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setData((prev) => ({
@@ -158,23 +170,32 @@ export function useLedgerStore() {
     }));
   }, []);
 
-  const addTransactions = useCallback((txs: Transaction[]) => {
+  const saveEntries = useCallback((txs: Transaction[]) => {
+    // 轉帳的兩端在同一次狀態更新內寫入，編輯時以原 ID 取代。
+    const ids = new Set(txs.map((tx) => tx.id));
     setData((prev) => ({
       ...prev,
-      transactions: [...txs, ...prev.transactions],
+      transactions: [...txs, ...prev.transactions.filter((tx) => !ids.has(tx.id))],
     }));
   }, []);
 
   const deleteTransactions = useCallback((ids: string[]) => {
     const idSet = new Set(ids);
-    setData((prev) => ({
-      ...prev,
-      transactions: prev.transactions.filter((t) => !idSet.has(t.id)),
-    }));
+    setData((prev) => {
+      // 起始交易刪除後，同步清除舊版帳戶的起始持股快照，避免餘額回彈。
+      const starts = new Set(prev.transactions.filter(t => idSet.has(t.id) && t.kind === 'startingValue')
+        .map(t => t.accountId));
+      return {
+        ...prev,
+        accounts: starts.size ? prev.accounts.map(a => starts.has(a.id) ? { ...a, quantity: undefined } : a) : prev.accounts,
+        transactions: prev.transactions.filter((t) => !idSet.has(t.id)),
+      };
+    });
   }, []);
 
   /** 第 21 章：合併式還原（新增或更新同 ID 紀錄，不刪除既有資料） */
   const mergeRestoreBackup = useCallback((incoming: LedgerStoreData) => {
+    validateBackup(incoming, data.accounts);
     const mergeById = <T extends { id: string }>(existing: T[], next: T[] = []): T[] => {
       const map = new Map<string, T>();
       existing.forEach((item) => map.set(item.id, item));
@@ -183,7 +204,14 @@ export function useLedgerStore() {
     };
     setData((prev) => ({
       version: prev.version,
-      settings: { ...prev.settings, ...(incoming.settings ?? {}) },
+      settings: {
+        ...prev.settings,
+        ...incoming.settings,
+        exchangeRatesToPrimary: {
+          ...prev.settings.exchangeRatesToPrimary,
+          ...incoming.settings?.exchangeRatesToPrimary,
+        },
+      },
       accounts: mergeById(prev.accounts, incoming.accounts),
       transactions: mergeById(prev.transactions, incoming.transactions),
       categories: mergeById(prev.categories, incoming.categories),
@@ -192,7 +220,7 @@ export function useLedgerStore() {
       goals: mergeById(prev.goals, incoming.goals),
       recurrings: mergeById(prev.recurrings, incoming.recurrings),
     }));
-  }, []);
+  }, [data.accounts]);
 
   return {
     data,
@@ -202,7 +230,9 @@ export function useLedgerStore() {
     deleteAccountCascade,
     upsertMerchant,
     saveTransaction,
-    addTransactions,
+    saveEntries,
+    readError: initial.readError,
+    writeFailed,
     deleteTransactions,
     mergeRestoreBackup,
   };

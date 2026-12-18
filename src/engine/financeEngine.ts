@@ -41,7 +41,7 @@ export function evaluateExpression(raw: string): Decimal {
         numStr += cleaned[i];
         i += 1;
       }
-      if (!numStr || numStr === '-' || numStr === '.') {
+      if (!numStr || numStr === '-' || numStr === '.' || numStr === '-.') {
         throw new Error('無效數字');
       }
       tokens.push({ type: 'num', value: new Decimal(numStr) });
@@ -136,17 +136,47 @@ export function getExchangeRate(
   return srcToPrimary.div(dstToPrimary);
 }
 
+interface ExchangeContext {
+  primaryCurrency: string;
+  ratesToPrimary: Record<string, string>;
+}
+
+function baseRate(currency: string, ctx: ExchangeContext): Decimal {
+  const value = ctx.ratesToPrimary[currency];
+  if (value === undefined && currency === ctx.primaryCurrency) return new Decimal(1);
+  if (value && /^\d*\.?\d+([eE][+-]?\d+)?$/.test(value)) {
+    const rate = new Decimal(value);
+    if (rate.isFinite() && rate.gt(0)) return rate;
+  }
+  throw new Error('找不到有效的 ' + currency + ' 匯率');
+}
+
+export function convertAmount(amount: Decimal, from: string, to: string, ctx: ExchangeContext): Decimal {
+  // 先乘後除，避免 300 × (1 ÷ 30) 因循環小數而少算。
+  if (from === to) return amount;
+  return amount.times(baseRate(from, ctx)).div(baseRate(to, ctx));
+}
+
 export function formatMoney(value: Decimal | string, currency: string, masked = false): string {
   if (masked) return '••••••';
   const dec = value instanceof Decimal ? value : new Decimal(value || '0');
   const fractionDigits = currency === 'TWD' || currency === 'JPY' ? 0 : 2;
+  const rounded = dec.toDecimalPlaces(fractionDigits);
+  const sign = rounded.lt(0) ? '-' : '';
+  const [integer, fraction] = rounded.abs().toFixed(fractionDigits).split('.');
   try {
-    return new Intl.NumberFormat('zh-TW', {
+    // 用整數進行分組，避免 Number 轉型捨去大額交易的個位數或小數。
+    const units = BigInt(integer);
+    if (currency === 'TWD') return sign + 'NT$' + units.toLocaleString('zh-TW');
+    const formatter = new Intl.NumberFormat('zh-TW', {
       style: 'currency',
       currency,
       maximumFractionDigits: fractionDigits,
       minimumFractionDigits: fractionDigits,
-    }).format(dec.toNumber());
+    });
+    return sign + formatter.formatToParts(units)
+      .map((part) => part.type === 'fraction' ? fraction : part.value)
+      .join('');
   } catch {
     return `${currency} ${dec.toFixed(fractionDigits)}`;
   }
@@ -159,13 +189,17 @@ export function isTickerAccount(account: Account): boolean {
 // MARK: - 3. 帳戶餘額、Ticker 損益與淨資產彙總
 
 export function tickerQuantity(account: Account, transactions: Transaction[]): Decimal {
+  let hasQuantityHistory = false;
   const derived = transactions.reduce((qty, tx) => {
     let txQty = new Decimal(0);
     if (tx.quantity) {
       txQty = new Decimal(tx.quantity);
     } else if (tx.unitPrice && new Decimal(tx.unitPrice).gt(0)) {
       txQty = new Decimal(tx.accountAmount).div(new Decimal(tx.unitPrice));
+    } else {
+      return qty;
     }
+    hasQuantityHistory = true;
 
     if (tx.kind === 'startingValue' || tx.kind === 'increase' || tx.kind === 'adjustment') {
       return qty.plus(txQty);
@@ -179,7 +213,8 @@ export function tickerQuantity(account: Account, transactions: Transaction[]): D
     return qty;
   }, new Decimal(0));
 
-  if (derived.isZero() && account.quantity) {
+  // 舊帳戶若只有持股快照才採用它。交易結算為零表示已賣清。
+  if (!hasQuantityHistory && account.quantity) {
     return new Decimal(account.quantity);
   }
   return derived;
@@ -193,6 +228,7 @@ export function accountBalance(account: Account, transactions: Transaction[], as
   });
 
   if (isTickerAccount(account)) {
+    if (asOf && !filtered.length && new Date(account.balanceDate) > asOf) return new Decimal(0);
     const qty = tickerQuantity(account, filtered);
     const price = new Decimal(account.latestMarketPrice ?? account.purchasePrice ?? '0');
     return qty.times(price);
@@ -439,15 +475,22 @@ export function createTransferPair(params: {
   dateTime: string;
   note: string;
 }): [Transaction, Transaction] {
-  const { source, destination, sourceAmount, destinationAmount, primaryCurrency, ratesToPrimary, dateTime, note } = params;
+  const { source, destination, sourceAmount, destinationAmount, primaryCurrency, dateTime, note } = params;
   if (source.id === destination.id) {
     throw new Error('轉出與轉入帳戶不可相同');
   }
+  if (isTickerAccount(source) || isTickerAccount(destination)) {
+    throw new Error('投資標的帳戶無法直接轉帳，請改用買入或賣出');
+  }
+  if ([sourceAmount, destinationAmount].some((value) => !value.isFinite() || value.lte(0))) {
+    throw new Error('轉帳金額必須大於 0');
+  }
   const pairId = crypto.randomUUID();
   const now = new Date().toISOString();
-  const srcRate = getExchangeRate(source.currency, primaryCurrency, ratesToPrimary);
-  const dstRate = getExchangeRate(destination.currency, primaryCurrency, ratesToPrimary);
+  const srcRate = convertAmount(new Decimal(1), source.currency, primaryCurrency, params);
+  const dstRate = convertAmount(new Decimal(1), destination.currency, primaryCurrency, params);
 
+  // 負債轉入為還款、轉出為借款。只在新寫入的 accountAmount 反映，不重算舊帳。
   const outgoing: Transaction = {
     id: crypto.randomUUID(),
     accountId: source.id,
@@ -455,8 +498,8 @@ export function createTransferPair(params: {
     transferRole: 'outgoing',
     amount: sourceAmount.toString(),
     currency: source.currency,
-    accountAmount: sourceAmount.toString(),
-    primaryAmount: sourceAmount.times(srcRate).toString(),
+    accountAmount: (source.group === 'liability' ? sourceAmount.negated() : sourceAmount).toString(),
+    primaryAmount: convertAmount(sourceAmount, source.currency, primaryCurrency, params).toString(),
     exchangeRateSnapshot: srcRate.toString(),
     note,
     dateTime,
@@ -473,8 +516,8 @@ export function createTransferPair(params: {
     transferRole: 'incoming',
     amount: destinationAmount.toString(),
     currency: destination.currency,
-    accountAmount: destinationAmount.toString(),
-    primaryAmount: destinationAmount.times(dstRate).toString(),
+    accountAmount: (destination.group === 'liability' ? destinationAmount.negated() : destinationAmount).toString(),
+    primaryAmount: convertAmount(destinationAmount, destination.currency, primaryCurrency, params).toString(),
     exchangeRateSnapshot: dstRate.toString(),
     note,
     dateTime,

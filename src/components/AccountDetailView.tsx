@@ -1,14 +1,9 @@
 import React, { useState } from 'react';
 import Decimal from 'decimal.js';
 import {
-  Archive,
-  ArrowLeft,
-  ArrowLeftRight,
-  Plus,
-  SlidersHorizontal,
-  Trash2,
+  Archive, ArrowLeftRight, ChevronLeft, Plus, SlidersHorizontal, Trash2,
 } from 'lucide-react';
-import type { Account, Transaction } from '../models/types';
+import type { Account, Category, Merchant, Transaction } from '../models/types';
 import {
   accountBalance,
   evaluateExpression,
@@ -16,10 +11,15 @@ import {
   getExchangeRate,
   tickerPerformance,
 } from '../engine/financeEngine';
+import { AccountIcon } from './AccountIcon';
+import { RowIcon } from './TransactionsView';
+import './account.css';
 
 interface Props {
   account: Account;
   allTransactions: Transaction[];
+  categories?: Category[];
+  merchants?: Merchant[];
   primaryCurrency: string;
   ratesToPrimary: Record<string, string>;
   isAmountMasked: boolean;
@@ -32,9 +32,17 @@ interface Props {
   onDeleteAccount: (id: string) => void;
 }
 
+type AccountAction = 'valuation' | 'archive' | 'delete' | 'confirmDelete';
+
+const dateFormatter = new Intl.DateTimeFormat('zh-TW', {
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+
 export const AccountDetailView: React.FC<Props> = ({
   account,
   allTransactions,
+  categories = [],
+  merchants = [],
   primaryCurrency,
   ratesToPrimary,
   isAmountMasked,
@@ -46,26 +54,46 @@ export const AccountDetailView: React.FC<Props> = ({
   onAddAdjustment,
   onDeleteAccount,
 }) => {
-  const [showValuationBox, setShowValuationBox] = useState(false);
+  const [action, setAction] = useState<AccountAction | null>(null);
   const [newValInput, setNewValInput] = useState('');
-  const [showArchivePrompt, setShowArchivePrompt] = useState(false);
-  const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0);
+  const [error, setError] = useState('');
 
   const accountTxs = allTransactions
     .filter((t) => t.accountId === account.id)
-    .sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime());
-
-  const currentBal = accountBalance(account, allTransactions);
-  const perf = tickerPerformance(account, allTransactions);
+    .sort((a, b) => Date.parse(b.dateTime) - Date.parse(a.dateTime));
+  const categoryNames = new Map(categories.map(c => [c.id, c.name]));
+  const merchantNames = new Map(merchants.map(m => [m.id, m.name]));
+  const currentBal = accountBalance(account, accountTxs);
+  const perf = tickerPerformance(account, accountTxs);
+  const unitPrice = new Decimal(account.latestMarketPrice ?? account.purchasePrice ?? '0');
+  const money = (amount: Decimal) => formatMoney(amount, account.currency, isAmountMasked);
+  const liability = account.group === 'liability';
+  const kindNames = {
+    increase: liability ? '新增債務' : '收入',
+    decrease: liability ? '還款' : '支出',
+    adjustment: '估值調整',
+    startingValue: '起始餘額',
+  };
 
   const applyValuation = () => {
+    let targetVal: Decimal;
     try {
-      const targetVal = evaluateExpression(newValInput);
-      const delta = targetVal.minus(currentBal);
-      if (delta.isZero()) {
-        setShowValuationBox(false);
-        return;
-      }
+      targetVal = evaluateExpression(newValInput);
+      if (!targetVal.isFinite()) throw new Error();
+    } catch {
+      return setError('請輸入有效的金額或算式');
+    }
+    if (perf) {
+      if (targetVal.lte(0)) return setError('每單位市價必須大於 0');
+      onUpdateAccount(account.id, {
+        latestMarketPrice: targetVal.toString(),
+        marketPriceUpdatedAt: new Date().toISOString(),
+      });
+      setAction(null);
+      return;
+    }
+    const delta = targetVal.minus(currentBal);
+    if (!delta.isZero()) {
       const now = new Date().toISOString();
       const rate = getExchangeRate(account.currency, primaryCurrency, ratesToPrimary);
       onAddAdjustment({
@@ -83,278 +111,183 @@ export const AccountDetailView: React.FC<Props> = ({
         createdAt: now,
         updatedAt: now,
       });
-      setShowValuationBox(false);
-    } catch {
-      // ignore invalid input
     }
+    setAction(null);
   };
 
-  const txLabel = (tx: Transaction) => {
-    if (tx.note) return tx.note;
-    if (tx.kind === 'startingValue') return '起始餘額';
-    if (tx.kind === 'adjustment') return '估值調整';
-    if (tx.kind === 'transfer') return tx.transferRole === 'outgoing' ? '轉出' : '轉入';
-    if (tx.kind === 'increase') return account.group === 'liability' ? '新增債務' : '收入';
-    return account.group === 'liability' ? '還款' : '支出';
-  };
-
-  const signedAmount = (tx: Transaction) => {
-    const absText = formatMoney(new Decimal(tx.accountAmount).abs(), account.currency, isAmountMasked);
-    if (isAmountMasked) return absText;
-    if (tx.kind === 'decrease') return `-${absText}`;
-    if (tx.kind === 'transfer') return tx.transferRole === 'outgoing' ? `-${absText}` : `+${absText}`;
-    if (tx.kind === 'adjustment') return new Decimal(tx.accountAmount).gte(0) ? `+${absText}` : `-${absText}`;
-    return `+${absText}`;
+  const archive = (countInTotals: boolean) => {
+    onUpdateAccount(account.id, { isArchived: true, countInTotals });
+    setAction(null);
   };
 
   return (
-    <div className="space-y-4 pb-24">
-      <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onBack}
-          className="flex items-center gap-1 text-blue-400 text-sm font-medium"
-        >
-          <ArrowLeft className="w-4 h-4" /> 返回首頁
-        </button>
-        <h1 className="font-semibold text-base">{account.name}</h1>
-        <div className="w-16" />
-      </div>
+    <div className="acc-detail">
+      <header className="acc-header">
+        <button type="button" onClick={onBack} aria-label="返回首頁"><ChevronLeft size={26} /></button>
+        <h1>{account.name}</h1>
+      </header>
 
-      {/* 餘額卡 */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
-        <div>
-          <p className="text-xs text-slate-400">{account.isArchived ? '已封存帳戶' : '目前餘額'}</p>
-          <p className="text-3xl font-bold font-mono mt-1">
-            {formatMoney(currentBal, account.currency, isAmountMasked)}
-          </p>
+      <section className="card-surface acc-padded">
+        <div className="acc-balance">
+          <AccountIcon icon={account.icon} color={account.iconColor} />
+          <div>
+            <span className="acc-description">
+              {account.isArchived ? '已封存帳戶' : '目前餘額'} · {account.currency}
+            </span>
+            <p>{money(currentBal)}</p>
+          </div>
         </div>
-
         {account.isArchived && (
-          <label className="flex items-center justify-between pt-2 border-t border-slate-800 text-sm">
-            <span>仍計入總額與圖表</span>
+          <label className="acc-row">
+            仍計入總額與圖表
             <input
-              type="checkbox"
+              type="checkbox" role="switch" className="acc-switch"
               checked={account.countInTotals}
               onChange={(e) => onUpdateAccount(account.id, { countInTotals: e.target.checked })}
-              className="w-5 h-5 accent-blue-500"
             />
           </label>
         )}
-
-        {/* 操作按鈕列 */}
-        <div className="grid grid-cols-3 gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onAddTransaction}
-            className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-blue-500/15 text-blue-300 text-xs font-medium"
-          >
-            <Plus className="w-4 h-4" />
-            {account.group === 'liability' ? '新增還款' : '新增交易'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setNewValInput(currentBal.toFixed());
-              setShowValuationBox(true);
-            }}
-            className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-slate-800 text-slate-200 text-xs font-medium"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            更新估值
-          </button>
-          <button
-            type="button"
-            onClick={onOpenTransfer}
-            className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-slate-800 text-slate-200 text-xs font-medium"
-          >
-            <ArrowLeftRight className="w-4 h-4" />
-            轉帳
+        <div className="acc-actions acc-quick">
+          {!account.isArchived && (
+            <button type="button" className="acc-primary" onClick={onAddTransaction}>
+              <Plus size={21} />
+              {liability ? '新增還款' : '新增交易'}
+            </button>
+          )}
+          {!perf && !account.isArchived && (
+            <button type="button" onClick={onOpenTransfer}>
+              <ArrowLeftRight size={21} /> 轉帳
+            </button>
+          )}
+          <button type="button" onClick={() => {
+            setNewValInput(isAmountMasked ? '' : (perf ? unitPrice : currentBal).toFixed());
+            setError('');
+            setAction('valuation');
+          }}>
+            <SlidersHorizontal size={20} /> {perf ? '更新市價' : '更新估值'}
           </button>
         </div>
-
-        <div className="flex gap-2">
+        <div className="acc-actions acc-manage">
           {account.isArchived ? (
-            <button
-              type="button"
-              onClick={() => onUpdateAccount(account.id, { isArchived: false, countInTotals: true })}
-              className="flex-1 py-2 rounded-xl bg-slate-800 text-xs text-slate-200 flex items-center justify-center gap-1.5"
-            >
-              <Archive className="w-3.5 h-3.5" /> 取消封存
+            <button type="button" onClick={() => onUpdateAccount(account.id, { isArchived: false, countInTotals: true })}>
+              <Archive size={16} /> 取消封存
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => setShowArchivePrompt(true)}
-              className="flex-1 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 flex items-center justify-center gap-1.5"
-            >
-              <Archive className="w-3.5 h-3.5" /> 封存帳戶
+            <button type="button" onClick={() => setAction('archive')}>
+              <Archive size={16} /> 封存帳戶
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setDeleteStep(1)}
-            className="flex-1 py-2 rounded-xl bg-rose-500/15 text-xs text-rose-400 flex items-center justify-center gap-1.5"
-          >
-            <Trash2 className="w-3.5 h-3.5" /> 刪除帳戶
+          <button type="button" className="acc-danger" onClick={() => setAction('delete')}>
+            <Trash2 size={16} /> 刪除帳戶
           </button>
         </div>
-      </div>
+      </section>
 
-      {/* 更新估值彈窗 */}
-      {showValuationBox && (
-        <div className="bg-slate-900 border border-blue-500/40 rounded-2xl p-4 space-y-3">
-          <p className="text-sm font-medium">更新今日估值（差額自動記為調整交易）</p>
-          <input
-            type="text"
-            value={newValInput}
-            onChange={(e) => setNewValInput(e.target.value)}
-            className="w-full bg-slate-800 rounded-xl px-3 py-2 text-sm font-mono outline-none border border-slate-700"
-          />
-          <div className="flex gap-2">
-            <button type="button" onClick={applyValuation} className="flex-1 py-2 rounded-xl bg-blue-500 text-white text-sm font-medium">
-              儲存差額
-            </button>
-            <button type="button" onClick={() => setShowValuationBox(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-sm">
-              取消
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 封存選擇 */}
-      {showArchivePrompt && (
-        <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-4 space-y-2">
-          <p className="text-sm font-medium text-amber-300">封存帳戶（封存後其交易不計預算）</p>
-          <button
-            type="button"
-            onClick={() => {
-              onUpdateAccount(account.id, { isArchived: true, countInTotals: false });
-              setShowArchivePrompt(false);
-            }}
-            className="w-full py-2.5 rounded-xl bg-slate-800 text-sm"
-          >
-            封存並移出總額
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onUpdateAccount(account.id, { isArchived: true, countInTotals: true });
-              setShowArchivePrompt(false);
-            }}
-            className="w-full py-2.5 rounded-xl bg-slate-800 text-sm"
-          >
-            封存但仍計入總額
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowArchivePrompt(false)}
-            className="w-full py-2 rounded-xl text-slate-400 text-xs"
-          >
-            取消
-          </button>
-        </div>
-      )}
-
-      {/* 刪除二次確認 */}
-      {deleteStep > 0 && (
-        <div className="bg-slate-900 border border-rose-500/50 rounded-2xl p-4 space-y-2.5">
-          <p className="text-sm font-semibold text-rose-400">
-            {deleteStep === 1
-              ? `確定要刪除「${account.name}」及其 ${accountTxs.length} 筆交易？`
-              : '最後確認：刪除後永久無法復原！若僅需隱藏建議改用「封存」。'}
-          </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (deleteStep === 1) setDeleteStep(2);
-                else {
+      {action && (
+        <section className="acc-card acc-padded acc-prompt" aria-live="polite">
+          {action === 'valuation' ? (
+            <>
+              <label>
+                {perf ? '每單位市價' : '今日估值'}（{account.currency}）
+                <input
+                  autoFocus type="text" placeholder="輸入金額或算式"
+                  value={newValInput} onChange={(e) => { setNewValInput(e.target.value); setError(''); }}
+                />
+              </label>
+              {error && <p className="acc-danger" role="alert">{error}</p>}
+              <p className="acc-description">
+                {perf ? '按持有數量重新計算市值與損益，持有數量和交易紀錄不變。' : '差額將記為一筆估值調整。'}
+              </p>
+              <div className="acc-actions">
+                <button type="button" onClick={() => setAction(null)}>取消</button>
+                <button type="button" className="acc-primary" onClick={applyValuation}>
+                  {perf ? '儲存市價' : '儲存差額'}
+                </button>
+              </div>
+            </>
+          ) : action === 'archive' ? (
+            <>
+              <p>封存後，這個帳戶的交易將不計入預算。</p>
+              <div className="acc-actions">
+                <button type="button" onClick={() => archive(false)}>封存並移出總額</button>
+                <button type="button" onClick={() => archive(true)}>封存但仍計入總額</button>
+              </div>
+              <button type="button" className="min-h-11" onClick={() => setAction(null)}>取消</button>
+            </>
+          ) : (
+            <>
+              <p>
+                {action === 'delete'
+                  ? `確定要刪除「${account.name}」及其 ${accountTxs.length} 筆交易？`
+                  : '刪除後將無法復原。若只想隱藏帳戶，請改用封存。'}
+              </p>
+              <div className="acc-actions">
+                <button type="button" onClick={() => setAction(null)}>取消</button>
+                <button type="button" className="acc-danger" onClick={() => {
+                  if (action === 'delete') return setAction('confirmDelete');
                   onDeleteAccount(account.id);
                   onBack();
-                }
-              }}
-              className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-sm font-medium"
-            >
-              {deleteStep === 1 ? '繼續刪除' : '確認永久刪除'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDeleteStep(0)}
-              className="px-4 py-2.5 rounded-xl bg-slate-800 text-sm"
-            >
-              取消
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Ticker 市場卡 */}
-      {perf && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2 text-sm">
-          <p className="text-xs text-slate-400 font-semibold">市場行情卡片（{account.tickerSymbol}）</p>
-          <div className="flex justify-between">
-            <span className="text-slate-400">持有數量</span>
-            <span className="font-mono">{perf.totalQuantity.toDecimalPlaces(4).toString()}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-400">平均買入價</span>
-            <span className="font-mono">{formatMoney(perf.averageBuyPrice, account.currency, isAmountMasked)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-400">未實現損益</span>
-            <span className="font-mono">{formatMoney(perf.unrealizedPnL, account.currency, isAmountMasked)}</span>
-          </div>
-          {perf.isStaleOrOffline && (
-            <p className="text-xs text-amber-400 pt-1">離線或尚未串接即時行情，顯示最後已知市價</p>
+                }}>
+                  {action === 'delete' ? '繼續刪除' : '確認永久刪除'}
+                </button>
+              </div>
+            </>
           )}
-        </div>
+        </section>
       )}
 
-      {/* 交易紀錄清單 */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-slate-400">
-          交易紀錄 ({accountTxs.length})
-        </div>
-        {accountTxs.length === 0 ? (
-          <div className="p-6 text-center text-sm text-slate-500">尚無交易紀錄</div>
-        ) : (
-          <div className="divide-y divide-slate-800">
-            {accountTxs.map((tx) => (
-              <button
-                key={tx.id}
-                type="button"
-                onClick={() => onEditTransaction(tx)}
-                className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-800/50 transition"
-              >
-                <div>
-                  <p className="text-sm font-medium">{txLabel(tx)}</p>
-                  <p className="text-xs text-slate-500">
-                    {new Date(tx.dateTime).toLocaleString('zh-TW', {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                    {!tx.countInBudget && tx.kind === 'decrease' ? ' · 不計預算' : ''}
-                  </p>
-                </div>
-                <span
-                  className={`font-mono text-sm font-semibold ${
-                    tx.kind === 'decrease'
-                      ? 'text-rose-400'
-                      : tx.kind === 'transfer'
-                        ? 'text-slate-400'
-                        : 'text-emerald-400'
-                  }`}
-                >
-                  {signedAmount(tx)}
-                </span>
-              </button>
-            ))}
+      {perf && (
+        <section>
+          <h2 className="group-heading">{account.tickerSymbol}</h2>
+          <div className="acc-card acc-padded">
+            <dl className="acc-market">
+              <dt>持有數量</dt><dd>{isAmountMasked ? '••••••' : perf.totalQuantity.toDecimalPlaces(4).toFixed()}</dd>
+              <dt>每單位市價</dt><dd>{isAmountMasked ? '••••••' : `${account.currency} ${unitPrice.toFixed()}`}</dd>
+              <dt>平均買入價</dt><dd>{money(perf.averageBuyPrice)}</dd>
+              <dt>未實現損益</dt><dd>{money(perf.unrealizedPnL)}</dd>
+            </dl>
+            {perf.isStaleOrOffline && <p className="acc-description">行情尚未更新，顯示最後已知市價。</p>}
           </div>
-        )}
-      </div>
+        </section>
+      )}
+
+      <section>
+        <h2 className="group-heading">交易紀錄 · {accountTxs.length} 筆</h2>
+        <div className="tx-rows">
+          {!accountTxs.length && <p className="acc-description p-5 text-center">尚無交易紀錄</p>}
+          {accountTxs.map((tx) => {
+            const outgoing = tx.kind === 'transfer' && tx.transferRole === 'outgoing';
+            const kindName = tx.kind === 'transfer' ? (outgoing ? '轉出' : '轉入') : kindNames[tx.kind];
+            const category = categoryNames.get(tx.subcategoryId ?? tx.categoryId ?? '');
+            const merchant = merchantNames.get(tx.merchantId ?? '');
+            const flow = tx.kind === 'increase' || tx.kind === 'decrease';
+            const title = flow ? merchant || category || tx.note || kindName : kindName;
+            const timestamp = Date.parse(tx.dateTime);
+            const extra = [
+              Number.isFinite(timestamp) ? dateFormatter.format(timestamp) : '日期不明',
+              flow && liability && title !== kindName && kindName,
+              tx.note !== title && tx.note,
+              flow && !tx.countInBudget && '不計預算',
+            ].filter(Boolean).join(' · ');
+
+            // 帳戶明細顯示餘額變化，與 accountBalance 使用相同的方向與原始正負號。
+            const amount = new Decimal(tx.accountAmount);
+            const change = tx.kind === 'decrease' || outgoing ? amount.negated() : amount;
+            return (
+              <button key={tx.id} type="button" className="tx-row" onClick={() => onEditTransaction(tx)}>
+                <RowIcon tx={tx} category={category} />
+                <span className="tx-description">
+                  <strong>{title}</strong>
+                  <span>{extra}</span>
+                </span>
+                <strong className="tx-amount" data-kind={tx.kind}>
+                  {!isAmountMasked && change.gt(0) && '+'}{money(change)}
+                </strong>
+              </button>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 };

@@ -1,93 +1,60 @@
-import React, { useMemo } from 'react';
-import { evaluateExpression } from '../engine/financeEngine';
+import { Check, Delete } from 'lucide-react';
 
 interface Props {
   expression: string;
   onChange: (next: string) => void;
-  isPercentMode?: boolean;
-  onTogglePercent?: () => void;
-  allowPercentMode?: boolean;
+  onConfirm: () => void;
+  confirmLabel?: string;
+  disabled?: boolean;
 }
 
-const ROWS = [
-  ['7', '8', '9', '÷'],
-  ['4', '5', '6', '×'],
-  ['1', '2', '3', '-'],
-  ['.', '0', '⌫', '+'],
+const keys = [
+  'C', '⌫', '÷', '×',
+  '7', '8', '9', '−',
+  '4', '5', '6', '+',
+  '1', '2', '3', '.',
+  '0', '00', '000', '✓',
 ];
 
-const OPS = new Set(['+', '-', '×', '÷']);
+export function nextExpression(expression: string, key: string) {
+  if (key === 'C') return '';
+  if (key === '⌫') return expression.slice(0, -1);
+  if (expression.length >= 80) return expression;
+  const value = key === '−' ? '-' : key;
+  if (['+', '-', '×', '÷'].includes(value)) {
+    if (!expression || expression === '-') return value === '-' ? '-' : expression;
+    if (/[+×÷-]$/.test(expression)) return expression.slice(0, -1) + value;
+    return expression + value;
+  }
+  const last = expression.split(/[+×÷-]/).pop();
+  if (key === '.') {
+    if (last?.includes('.')) return expression;
+    return expression + (last ? '.' : '0.');
+  }
+  if (!last || last === '0') {
+    const prefix = last ? expression.slice(0, -1) : expression;
+    return prefix + (/^0+$/.test(value) ? '0' : value);
+  }
+  return expression + value;
+}
 
-export const CalculatorKeypad: React.FC<Props> = ({
-  expression,
-  onChange,
-  isPercentMode = false,
-  onTogglePercent,
-  allowPercentMode = false,
-}) => {
-  const preview = useMemo(() => {
-    if (!/[+\-×÷*/]/.test(expression)) return null;
-    try {
-      return evaluateExpression(expression).toFixed();
-    } catch {
-      return null;
-    }
-  }, [expression]);
-
-  const handlePress = (key: string) => {
-    if (key === '⌫') {
-      onChange(expression.slice(0, -1));
-      return;
-    }
-    onChange(expression + key);
-  };
-
+export function CalculatorKeypad({
+  expression, onChange, onConfirm, confirmLabel = '計算並儲存', disabled = false,
+}: Props) {
   return (
-    <div className="space-y-2 select-none">
-      <div className="flex items-center justify-between gap-2">
-        {allowPercentMode && onTogglePercent ? (
-          <button
-            type="button"
-            onClick={onTogglePercent}
-            className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
-              isPercentMode ? 'bg-blue-500 text-white' : 'bg-slate-800 text-slate-300'
-            }`}
-          >
-            {isPercentMode ? '% 百分比模式' : '%'}
+    <div className="keypad" role="group" aria-label="金額計算機">
+      {keys.map((key) => {
+        const save = key === '✓';
+        const label = save ? confirmLabel : key === '⌫' ? '退格' : key === 'C' ? '清除' : key;
+        return (
+          <button key={key} type="button" aria-label={label}
+            disabled={save && disabled}
+            className={save ? 'key-confirm' : /^[0-9.]/.test(key) ? 'key-digit' : 'key-function'}
+            onClick={() => save ? onConfirm() : onChange(nextExpression(expression, key))}>
+            {save ? <Check size={29} strokeWidth={2.7} /> : key === '⌫' ? <Delete size={25} /> : key}
           </button>
-        ) : (
-          <div />
-        )}
-        <div className="flex items-center gap-2">
-          {preview !== null && (
-            <span className="text-sm font-mono text-blue-400">= {preview}</span>
-          )}
-          <button
-            type="button"
-            onClick={() => onChange('')}
-            className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 active:scale-95"
-          >
-            C
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-4 gap-2">
-        {ROWS.flat().map((key) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => handlePress(key)}
-            className={`h-11 rounded-xl text-lg font-medium transition active:scale-95 ${
-              OPS.has(key)
-                ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
-                : 'bg-slate-800 text-slate-100 hover:bg-slate-700'
-            }`}
-          >
-            {key}
-          </button>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
-};
+}

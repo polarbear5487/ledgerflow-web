@@ -1,22 +1,14 @@
 import React from 'react';
-import {
-  Banknote,
-  Bitcoin,
-  Building2,
-  Car,
-  CreditCard,
-  Home,
-  TrendingUp,
-} from 'lucide-react';
+import { Banknote, Bitcoin, Building2, Car, CreditCard, Home, TrendingUp } from 'lucide-react';
 
 export const ACCOUNT_ICON_OPTIONS = [
-  { id: 'banknote', label: '現金' },
-  { id: 'creditcard', label: '卡片' },
-  { id: 'bank', label: '銀行' },
-  { id: 'stock', label: '投資' },
-  { id: 'crypto', label: '加密貨幣' },
-  { id: 'house', label: '房產' },
-  { id: 'car', label: '車輛' },
+  { id: 'banknote', label: '現金', glyph: Banknote },
+  { id: 'creditcard', label: '卡片', glyph: CreditCard },
+  { id: 'bank', label: '銀行', glyph: Building2 },
+  { id: 'stock', label: '投資', glyph: TrendingUp },
+  { id: 'crypto', label: '加密貨幣', glyph: Bitcoin },
+  { id: 'house', label: '房產', glyph: Home },
+  { id: 'car', label: '車輛', glyph: Car },
 ];
 
 export const ACCOUNT_COLOR_OPTIONS = [
@@ -33,27 +25,15 @@ export const AccountIcon: React.FC<{ icon: string; color: string; size?: 'sm' | 
   color,
   size = 'md',
 }) => {
-  const cls = size === 'sm' ? 'w-4 h-4' : 'w-5 h-5';
-  const box = size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-10 h-10 rounded-xl';
-
-  const renderGlyph = () => {
-    switch (icon) {
-      case 'creditcard': return <CreditCard className={cls} />;
-      case 'bank': return <Building2 className={cls} />;
-      case 'stock': return <TrendingUp className={cls} />;
-      case 'crypto': return <Bitcoin className={cls} />;
-      case 'house': return <Home className={cls} />;
-      case 'car': return <Car className={cls} />;
-      default: return <Banknote className={cls} />;
-    }
-  };
-
+  const Icon = ACCOUNT_ICON_OPTIONS.find((item) => item.id === icon)?.glyph ?? Banknote;
+  const small = size === 'sm';
   return (
-    <div
-      className={`${box} flex items-center justify-center text-white shrink-0`}
-      style={{ backgroundColor: color }}
+    <span
+      aria-hidden="true"
+      className={`inline-flex items-center justify-center rounded-full shrink-0 text-white ${small ? 'w-8 h-8' : 'w-10 h-10'}`}
+      style={{ backgroundColor: color, backgroundImage: 'linear-gradient(165deg, #ffffff40, transparent)' }}
     >
-      {renderGlyph()}
-    </div>
+      <Icon size={small ? 17 : 21} strokeWidth={2.35} />
+    </span>
   );
 };

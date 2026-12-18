@@ -133,6 +133,7 @@ export interface RecurringTransaction {
 }
 
 export interface AppSettings {
+  theme?: 'light' | 'dark';
   primaryCurrency: string;
   periodMode: PeriodMode;
   hidePercentages: boolean;

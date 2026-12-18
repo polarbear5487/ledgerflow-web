@@ -1,416 +1,257 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
-import { ChevronLeft, ChevronRight, Trash2, X } from 'lucide-react';
 import {
-  SUPPORTED_CURRENCIES,
-  type Account,
-  type Category,
-  type Merchant,
-  type Transaction,
-} from '../models/types';
+  ArrowDown, ArrowLeftRight, ArrowUp, Check, NotepadText, Store, Target, Trash2, X,
+} from 'lucide-react';
+import { SUPPORTED_CURRENCIES, type LedgerStoreData, type Transaction } from '../models/types';
 import {
-  accountBalance,
-  evaluateExpression,
-  findPairedTransaction,
-  getExchangeRate,
-  isTickerAccount,
+  convertAmount, evaluateExpression, findPairedTransaction, formatMoney, isTickerAccount,
 } from '../engine/financeEngine';
-import { CalculatorKeypad } from './CalculatorKeypad';
+import { buildTransactions, resolveFlowAmounts, type TransactionDraft } from '../engine/transactionDraft';
+import { AccountPicker, CategoryPicker, DateRow, localDateTime } from './EntryFields';
+import { CalculatorKeypad, nextExpression } from './CalculatorKeypad';
+import './editor.css';
 
 interface Props {
-  accounts: Account[];
-  allTransactions: Transaction[];
-  txCategories: Category[];
-  merchants: Merchant[];
-  primaryCurrency: string;
-  ratesToPrimary: Record<string, string>;
-  isProUnlocked: boolean;
+  data: LedgerStoreData;
   preselectedAccountId?: string;
-  editingTransaction?: Transaction;
+  startTransfer?: boolean;
+  editing?: Transaction;
   onClose: () => void;
+  onAddAccount: (onCreated: (id: string) => void) => void;
   onUpsertMerchant: (name: string, categoryId?: string) => string | undefined;
-  onSave: (tx: Transaction, isEdit: boolean) => void;
+  onSave: (rows: Transaction[]) => void;
   onDelete: (ids: string[]) => void;
 }
 
-function toLocalDateTimeInput(iso: string): string {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-export const TransactionEditorModal: React.FC<Props> = ({
-  accounts,
-  allTransactions,
-  txCategories,
-  merchants,
-  primaryCurrency,
-  ratesToPrimary,
-  isProUnlocked,
-  preselectedAccountId,
-  editingTransaction,
-  onClose,
-  onUpsertMerchant,
-  onSave,
-  onDelete,
-}) => {
-  const isEdit = Boolean(editingTransaction);
-  const isStartingValue = editingTransaction?.kind === 'startingValue';
-  const isTransfer = editingTransaction?.kind === 'transfer';
-
-  const defaultAccount =
-    accounts.find((a) => a.id === (editingTransaction?.accountId ?? preselectedAccountId)) ??
-    accounts.find((a) => !a.isArchived);
-
-  const [direction, setDirection] = useState<'decrease' | 'increase'>(
-    editingTransaction?.kind === 'increase' ? 'increase' : 'decrease'
-  );
-  const [accountId, setAccountId] = useState(defaultAccount?.id ?? '');
-  const [currency, setCurrency] = useState(
-    editingTransaction?.currency ?? defaultAccount?.currency ?? primaryCurrency
-  );
-  const [expression, setExpression] = useState(
-    editingTransaction ? new Decimal(editingTransaction.amount).abs().toFixed() : ''
-  );
-  const [isPercentMode, setIsPercentMode] = useState(Boolean(editingTransaction?.percentChange));
-  const [unitPrice, setUnitPrice] = useState(editingTransaction?.unitPrice ?? '');
-  const [categoryId, setCategoryId] = useState<string | undefined>(editingTransaction?.categoryId);
-  const [dateTimeLocal, setDateTimeLocal] = useState(
-    toLocalDateTimeInput(editingTransaction?.dateTime ?? new Date().toISOString())
-  );
-  const [merchantName, setMerchantName] = useState(() => {
-    if (!editingTransaction?.merchantId) return '';
-    return merchants.find((m) => m.id === editingTransaction.merchantId)?.name ?? '';
-  });
-  const [note, setNote] = useState(editingTransaction?.note ?? '');
-  const [countInBudget, setCountInBudget] = useState(editingTransaction?.countInBudget ?? true);
+export function TransactionEditorModal({
+  data, preselectedAccountId, startTransfer, editing, onClose, onAddAccount, onUpsertMerchant, onSave, onDelete,
+}: Props) {
+  const { accounts, categories, merchants, transactions, settings } = data;
+  const { primaryCurrency, exchangeRatesToPrimary: ratesToPrimary } = settings;
+  const paired = editing && findPairedTransaction(editing, transactions);
+  const entry = editing?.transferRole === 'incoming' && paired ? paired : editing;
+  const incoming = editing?.transferRole === 'incoming' ? editing : paired;
+  const orphan = editing?.kind === 'transfer' && !paired;
+  const original = accounts.find(a => a.id === (entry?.accountId ?? preselectedAccountId)) ??
+    accounts.find(a => !a.isArchived);
+  const [accountId, setAccountId] = useState(original?.id ?? '');
+  const [destinationId, setDestinationId] = useState(paired ? incoming?.accountId ?? '' : '');
+  const [kind, setKind] = useState<Transaction['kind']>(entry?.kind ?? (startTransfer ? 'transfer' : 'decrease'));
+  const [currency, setCurrency] = useState(entry?.currency ?? original?.currency ?? primaryCurrency);
+  const [expression, setExpression] = useState(entry ? new Decimal(entry.percentChange ?? entry.amount).toFixed() : '');
+  const [percent, setPercent] = useState(Boolean(entry?.percentChange));
+  const [unitPrice, setUnitPrice] = useState(entry?.unitPrice ?? '');
+  const [categoryId, setCategoryId] = useState(entry?.categoryId);
+  const originalMerchant = merchants.find(m => m.id === entry?.merchantId)?.name ?? '';
+  const [merchant, setMerchant] = useState(originalMerchant);
+  const [note, setNote] = useState(entry?.note ?? '');
+  const [countInBudget, setCountInBudget] = useState(entry?.countInBudget ?? true);
+  const [date, setDate] = useState(() => localDateTime(entry ? new Date(entry.dateTime) : new Date()));
   const [error, setError] = useState('');
-  const [showDeletePrompt, setShowDeletePrompt] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const sheet = useRef<HTMLDialogElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const amount = useRef<HTMLSpanElement>(null);
+  const submitted = useRef(false);
 
-  const selectedAccount = accounts.find((a) => a.id === accountId);
-  const selectableAccounts = accounts.filter((a) => !a.isArchived || a.id === accountId);
-  const pairedTx = editingTransaction ? findPairedTransaction(editingTransaction, allTransactions) : undefined;
+  const transfer = kind === 'transfer';
+  const fixed = kind === 'startingValue' || kind === 'adjustment';
+  const flow = !fixed && !transfer;
+  const sourceChoices = accounts.filter(a => !a.isArchived || a.id === original?.id);
+  const account = accounts.find(a => a.id === accountId);
+  const liability = account?.group === 'liability';
+  const destChoices = accounts.filter(a => a.id !== accountId &&
+    ((!a.isArchived && !isTickerAccount(a)) || a.id === incoming?.accountId));
+  const destination = destChoices.find(a => a.id === destinationId);
+  const ticker = account && isTickerAccount(account);
+  const inputCurrency = orphan ? entry!.currency : transfer || percent ? account?.currency ?? currency : currency;
+  const labels = [
+    { id: 'decrease', title: liability ? '還款' : '支出', Icon: ArrowDown },
+    { id: 'transfer', title: '轉帳', Icon: ArrowLeftRight },
+    { id: 'increase', title: liability ? '新增債務' : '收入', Icon: ArrowUp },
+  ] as const;
 
-  // 商家學習：輸入既有商家自動帶入分類
   useEffect(() => {
-    const trimmed = merchantName.trim().toLowerCase();
-    if (!trimmed) return;
-    const matched = merchants.find((m) => m.name.toLowerCase() === trimmed);
-    if (matched?.defaultCategoryId) {
-      setCategoryId(matched.defaultCategoryId);
+    const dialog = sheet.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  useEffect(() => {
+    if (amount.current) amount.current.scrollLeft = amount.current.scrollWidth;
+  }, [expression, percent]);
+
+  function changeExpression(value: string) {
+    setError('');
+    setExpression(value);
+    if (scroll.current && scroll.current.scrollTop > 45) scroll.current.scrollTop = 0;
+  }
+
+  function switchKind(next: Transaction['kind']) {
+    if (next === kind) return;
+    setKind(next);
+    setError('');
+    setCategoryId(undefined);
+    if (percent && next === 'transfer') {
+      setPercent(false);
+      setExpression('');
     }
-  }, [merchantName, merchants]);
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }
 
-  const shiftDays = (delta: number) => {
-    const d = new Date(dateTimeLocal);
-    d.setDate(d.getDate() + delta);
-    setDateTimeLocal(toLocalDateTimeInput(d.toISOString()));
-  };
+  // 單純更改文字不捨棄原來的秒數與毫秒。
+  const dateTime = date && Number.isFinite(Date.parse(date)) ?
+    entry && date === localDateTime(new Date(entry.dateTime)) ? entry.dateTime : new Date(date).toISOString() : '';
 
-  const handleSave = () => {
-    if (!selectedAccount) {
-      setError('請先建立至少一個帳戶');
-      return;
-    }
-    let rawVal: Decimal;
-    try {
-      rawVal = evaluateExpression(expression);
-    } catch {
-      setError('請輸入有效的算式或金額');
-      return;
-    }
-    if (rawVal.lte(0)) {
-      setError('金額必須大於 0');
-      return;
-    }
-
-    let finalAmount = rawVal;
-    let percentVal: string | undefined;
-    if (isPercentMode) {
-      const bal = accountBalance(selectedAccount, allTransactions);
-      finalAmount = bal.times(rawVal.div(100)).abs();
-      percentVal = rawVal.toString();
-    }
-
-    const toAccountRate = getExchangeRate(currency, selectedAccount.currency, ratesToPrimary);
-    const toPrimaryRate = getExchangeRate(currency, primaryCurrency, ratesToPrimary);
-    const accAmount = finalAmount.times(toAccountRate);
-    const primaryAmount = finalAmount.times(toPrimaryRate);
-
-    const priceDec = unitPrice.trim() ? new Decimal(unitPrice.trim()) : undefined;
-    const derivedQty =
-      isTickerAccount(selectedAccount) && priceDec && priceDec.gt(0)
-        ? accAmount.div(priceDec).toString()
-        : undefined;
-
-    const merchantId = onUpsertMerchant(merchantName, categoryId);
-    const now = new Date().toISOString();
-    const isoDate = new Date(dateTimeLocal).toISOString();
-
-    if (editingTransaction && isStartingValue && editingTransaction.accountId !== selectedAccount.id) {
-      setError('起始值交易不可移動到其他帳戶');
-      return;
-    }
-
-    const tx: Transaction = {
-      id: editingTransaction?.id ?? crypto.randomUUID(),
-      accountId: selectedAccount.id,
-      kind: isEdit
-        ? editingTransaction!.kind === 'increase' || editingTransaction!.kind === 'decrease'
-          ? direction
-          : editingTransaction!.kind
-        : direction,
-      transferRole: editingTransaction?.transferRole,
-      amount: finalAmount.toString(),
-      currency,
-      accountAmount: accAmount.toString(),
-      primaryAmount: primaryAmount.toString(),
-      exchangeRateSnapshot: toPrimaryRate.toString(),
-      percentChange: percentVal,
-      categoryId,
-      merchantId,
-      note: note.trim(),
-      dateTime: isoDate,
-      countInBudget: isTransfer ? false : countInBudget,
-      transferPairId: editingTransaction?.transferPairId,
-      unitPrice: priceDec?.toString(),
-      quantity: derivedQty,
-      createdAt: editingTransaction?.createdAt ?? now,
-      updatedAt: now,
+  const context = { editing, transactions, primaryCurrency, ratesToPrimary };
+  function draft(): TransactionDraft {
+    if (!account) throw new Error('請先選擇帳戶');
+    if (!dateTime) throw new Error('請選擇有效的日期');
+    return {
+      kind, account, destination: transfer && !orphan ? destination : undefined,
+      expression, percentMode: flow && percent, unitPrice, currency: inputCurrency,
+      dateTime, note, categoryId: flow ? categoryId : entry?.categoryId,
+      merchantId: entry?.merchantId, countInBudget,
     };
+  }
 
-    onSave(tx, isEdit);
-    onClose();
-  };
+  function save() {
+    if (submitted.current || deleting) return;
+    try {
+      const rows = buildTransactions(draft(), context);
+      if (flow && (!entry || merchant !== originalMerchant || categoryId !== entry.categoryId)) {
+        rows[0].merchantId = onUpsertMerchant(merchant, categoryId);
+      }
+      submitted.current = true;
+      onSave(rows);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '請檢查金額與帳戶');
+    }
+  }
 
+  function preview() {
+    if (!account || !expression) return;
+    try {
+      const result = evaluateExpression(expression);
+      if (percent || inputCurrency !== account.currency) {
+        const { accountAmount } = resolveFlowAmounts(draft(), context, result);
+        return (percent ? '= ' : '約 ') + formatMoney(accountAmount, account.currency);
+      }
+      if (transfer && destination && destination.currency !== account.currency) {
+        const value = paired && entry?.accountId === account.id && destination.id === incoming?.accountId &&
+          result.eq(entry.amount) ? new Decimal(incoming.amount) :
+          convertAmount(result, account.currency, destination.currency, context);
+        const shownRate = result.isZero() ? convertAmount(new Decimal(1), account.currency, destination.currency, context) : value.div(result);
+        return '匯率 ' + shownRate.toSignificantDigits(7).toFixed() + ' · 轉入 ' + formatMoney(value, destination.currency);
+      }
+      if (/[+×÷-]/.test(expression)) return '= ' + result.toSignificantDigits(14).toFixed();
+    } catch { /* 允許輸入尚未完成的算式，按下儲存時再顯示原因。 */ }
+  }
+
+  const hint = preview();
+  const locked = fixed || orphan;
+  const transferUnavailable = transfer && ticker && !editing;
+  const title = kind === 'startingValue' ? '起始餘額' : kind === 'adjustment' ? '估值調整' : '轉帳';
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center">
-      <div className="bg-slate-900 w-full max-w-lg max-h-[92vh] rounded-t-3xl sm:rounded-3xl flex flex-col border border-slate-800">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
-            <X className="w-5 h-5" />
-          </button>
-          <h2 className="font-semibold text-base">{isEdit ? '編輯交易' : '新增交易'}</h2>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={!selectedAccount || !expression}
-            className="text-blue-400 font-semibold text-sm disabled:opacity-40"
-          >
-            儲存
-          </button>
-        </div>
+    <dialog className="entry-sheet" ref={sheet} data-kind={kind}
+      aria-label={editing ? '編輯交易' : '新增交易'} onCancel={onClose}
+      onKeyDown={e => {
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || deleting) return;
+        if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); save(); }
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const key = ({ Backspace: '⌫', '*': '×', '/': '÷' } as Record<string, string>)[e.key] ?? e.key;
+        if (/^[0-9.+×÷⌫-]$/.test(key)) { e.preventDefault(); changeExpression(nextExpression(expression, key)); }
+      }}>
+      <header className="entry-header">
+        <button type="button" aria-label="取消交易" onClick={onClose}><X size={26} /></button>
+        {fixed || (editing && transfer) ? <h2>{title}</h2> :
+          <div className="entry-modes">
+            {labels.filter(item => !(editing && item.id === 'transfer')).map(({ id, title, Icon }) => (
+              <button key={id} type="button" aria-label={title} aria-pressed={kind === id} title={title}
+                onClick={() => switchKind(id)}><Icon size={30} strokeWidth={2.25} /></button>
+            ))}
+          </div>}
+        <button type="button" aria-label="儲存交易" disabled={!expression || deleting || transferUnavailable} onClick={save}>
+          <Check size={27} />
+        </button>
+      </header>
 
-        <div className="p-5 overflow-y-auto space-y-4">
-          {error && <div className="p-3 rounded-xl bg-red-500/15 text-red-300 text-sm">{error}</div>}
-
-          {/* 1. 方向 */}
-          {!isTransfer && !isStartingValue && (
-            <div className="grid grid-cols-2 gap-1 bg-slate-800 p-1 rounded-xl text-sm">
-              <button
-                type="button"
-                onClick={() => setDirection('decrease')}
-                className={`py-2 rounded-lg font-medium transition ${
-                  direction === 'decrease' ? 'bg-rose-500 text-white' : 'text-slate-300'
-                }`}
-              >
-                {selectedAccount?.group === 'liability' ? '還款' : '支出'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDirection('increase')}
-                className={`py-2 rounded-lg font-medium transition ${
-                  direction === 'increase' ? 'bg-emerald-500 text-white' : 'text-slate-300'
-                }`}
-              >
-                {selectedAccount?.group === 'liability' ? '新增債務' : '收入'}
-              </button>
-            </div>
-          )}
-
-          {/* 2 & 3. 帳戶與金額 */}
-          <div className="space-y-3">
-            <select
-              value={accountId}
-              disabled={isStartingValue}
-              onChange={(e) => {
-                setAccountId(e.target.value);
-                const nextAcc = accounts.find((a) => a.id === e.target.value);
-                if (nextAcc && !isEdit) setCurrency(nextAcc.currency);
-              }}
-              className="w-full bg-slate-800 rounded-xl px-3.5 py-2.5 text-sm outline-none border border-slate-700 disabled:opacity-50"
-            >
-              {selectableAccounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({a.currency})
-                </option>
-              ))}
+      <div className="entry-scroll" ref={scroll} onChange={() => setError('')}>
+        <div className="entry-card">
+          <AccountPicker accounts={sourceChoices} categories={categories}
+            label={transfer && !orphan ? '轉出帳戶' : '帳戶'} value={accountId} disabled={locked}
+            onChange={(id) => {
+              setAccountId(id);
+              setUnitPrice('');
+              setCurrency(accounts.find(a => a.id === id)!.currency);
+              if (id === destinationId) setDestinationId('');
+            }} />
+          <div className="entry-row entry-amount">
+            {flow && (settings.isProUnlocked || percent) && (
+              <button type="button" className="entry-percent" aria-label="百分比" aria-pressed={percent}
+                onClick={() => { setPercent(!percent); setError(''); }}>%</button>
+            )}
+            <select aria-label="交易幣別" value={inputCurrency} disabled={transfer || percent || fixed}
+              onChange={e => setCurrency(e.target.value)}>
+              {SUPPORTED_CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
-            {isStartingValue && (
-              <p className="text-xs text-amber-400">起始值交易受規則保護，不可移動至其他帳戶。</p>
-            )}
-
-            <div className="bg-slate-800/80 rounded-2xl p-3 flex items-center justify-between border border-slate-700">
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                className="bg-slate-900 rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none border border-slate-700"
-              >
-                {SUPPORTED_CURRENCIES.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
-              <span className="text-2xl font-bold font-mono">
-                {expression ? (isPercentMode ? `${expression}%` : expression) : '0'}
-              </span>
-            </div>
-
-            {selectedAccount && isTickerAccount(selectedAccount) && (
-              <input
-                type="number"
-                inputMode="decimal"
-                value={unitPrice}
-                onChange={(e) => setUnitPrice(e.target.value)}
-                placeholder="成交單價（自動反推買賣數量）"
-                className="w-full bg-slate-800 rounded-xl px-3.5 py-2.5 text-sm outline-none border border-slate-700"
-              />
-            )}
-
-            <CalculatorKeypad
-              expression={expression}
-              onChange={setExpression}
-              isPercentMode={isPercentMode}
-              onTogglePercent={() => setIsPercentMode((v) => !v)}
-              allowPercentMode={isProUnlocked}
-            />
-          </div>
-
-          {/* 4. 分類快速 Chips */}
-          <div className="space-y-2">
-            <label className="text-xs text-slate-400">分類</label>
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {txCategories.map((cat) => {
-                const selected = categoryId === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setCategoryId(selected ? undefined : cat.id)}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium shrink-0 transition ${
-                      selected ? 'bg-blue-500 text-white' : 'bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {cat.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 5 & 6. 日期、商家與備註 */}
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => shiftDays(-1)}
-                className="p-2.5 rounded-xl bg-slate-800 text-slate-300"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <input
-                type="datetime-local"
-                value={dateTimeLocal}
-                onChange={(e) => setDateTimeLocal(e.target.value)}
-                className="flex-1 bg-slate-800 rounded-xl px-3 py-2 text-sm outline-none border border-slate-700"
-              />
-              <button
-                type="button"
-                onClick={() => shiftDays(1)}
-                className="p-2.5 rounded-xl bg-slate-800 text-slate-300"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            <input
-              type="text"
-              value={merchantName}
-              onChange={(e) => setMerchantName(e.target.value)}
-              placeholder="商家（輸入既有商家自動帶入分類）"
-              className="w-full bg-slate-800 rounded-xl px-3.5 py-2.5 text-sm outline-none border border-slate-700"
-            />
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="備註"
-              className="w-full bg-slate-800 rounded-xl px-3.5 py-2.5 text-sm outline-none border border-slate-700"
-            />
-          </div>
-
-          {/* 7. 預算開關 */}
-          <label className="flex items-center justify-between bg-slate-800/60 px-4 py-3 rounded-xl">
-            <span className="text-sm">計入預算 (Count in Budget)</span>
-            <input
-              type="checkbox"
-              disabled={isTransfer}
-              checked={isTransfer ? false : countInBudget}
-              onChange={(e) => setCountInBudget(e.target.checked)}
-              className="w-5 h-5 accent-blue-500"
-            />
-          </label>
-
-          {/* 刪除按鈕與轉帳配對防呆 */}
-          {isEdit && !showDeletePrompt && (
-            <button
-              type="button"
-              onClick={() => setShowDeletePrompt(true)}
-              className="w-full py-3 rounded-xl bg-rose-500/15 text-rose-400 text-sm font-medium flex items-center justify-center gap-2"
-            >
-              <Trash2 className="w-4 h-4" /> 刪除此交易
+            <button type="button" className="entry-expression" aria-label="交易金額"
+              onClick={e => e.currentTarget.focus()}>
+              <span ref={amount} className={expression ? '' : 'entry-zero'}>{expression || '0'}{percent && '%'}</span>
+              {hint && <small>{hint}</small>}
             </button>
-          )}
-
-          {isEdit && showDeletePrompt && (
-            <div className="p-4 rounded-2xl bg-slate-800 border border-rose-500/40 space-y-2.5">
-              <p className="text-sm font-medium text-rose-300">
-                {pairedTx ? '此筆為配對轉帳，是否連同另一邊轉帳一併刪除？' : '確定要永久刪除此筆交易？'}
-              </p>
-              <div className="flex flex-col gap-2">
-                {pairedTx && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDelete([editingTransaction!.id, pairedTx.id]);
-                      onClose();
-                    }}
-                    className="w-full py-2.5 rounded-xl bg-rose-600 text-white text-sm font-medium"
-                  >
-                    連同另一邊轉帳一併刪除
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDelete([editingTransaction!.id]);
-                    onClose();
-                  }}
-                  className="w-full py-2.5 rounded-xl bg-rose-500/20 text-rose-300 text-sm font-medium"
-                >
-                  {pairedTx ? '僅刪除此筆' : '確認刪除'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowDeletePrompt(false)}
-                  className="w-full py-2 rounded-xl bg-slate-700 text-slate-200 text-sm"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          )}
+          </div>
+          {transfer && !orphan && (transferUnavailable ?
+            <p className="entry-info">投資標的無法直接轉帳，請選擇其他轉出帳戶。</p>
+            : destChoices.length ? <AccountPicker accounts={destChoices} categories={categories}
+              label="轉入帳戶" value={destinationId} onChange={setDestinationId} />
+              : <button type="button" className="entry-info entry-new-account"
+                onClick={() => onAddAccount(id => { setDestinationId(id); setError(''); })}>＋ 新增轉入帳戶</button>)}
+          {orphan && <p className="entry-info">這筆{entry?.transferRole === 'incoming' ? '轉入' : '轉出'}只剩單邊紀錄，編輯時會保留原帳戶。</p>}
+          {!transfer && ticker && <label className="entry-row">
+            <span>成交單價</span>
+            <input type="number" inputMode="decimal" aria-label="成交單價" placeholder="輸入單價" value={unitPrice}
+              onChange={e => setUnitPrice(e.target.value)} />
+          </label>}
+          {flow && <CategoryPicker categories={categories.filter(c => c.scope === 'transaction')}
+            income={kind === 'increase'} value={categoryId} onChange={setCategoryId} />}
+          <DateRow value={date} onChange={setDate} />
+          {flow && <label className="entry-row entry-text"><Store />
+            <input type="text" aria-label="商家" value={merchant} placeholder="商家" list="merchant-list"
+              onChange={e => {
+                const name = e.target.value;
+                setMerchant(name);
+                const match = merchants.find(m => m.name.toLowerCase() === name.trim().toLowerCase());
+                if (match?.defaultCategoryId) setCategoryId(match.defaultCategoryId);
+              }} />
+            <datalist id="merchant-list">{merchants.map(m => <option key={m.id} value={m.name} />)}</datalist>
+          </label>}
+          <label className="entry-row entry-text"><NotepadText />
+            <input type="text" aria-label="備註" value={note} placeholder="備註" onChange={e => setNote(e.target.value)} />
+          </label>
+          {flow && <button type="button" role="switch" aria-checked={countInBudget} className="entry-row entry-budget"
+            onClick={() => setCountInBudget(!countInBudget)}>
+            <Target /><span>計入預算</span><i />
+          </button>}
         </div>
+        {editing && <button type="button" className="entry-remove" onClick={() => setDeleting(true)}>
+          <Trash2 size={18} />刪除此交易
+        </button>}
       </div>
-    </div>
+      {deleting && editing ?
+        <div role="alertdialog" aria-label="刪除交易" className="entry-delete safe-bottom">
+          <strong>{paired ? '要一起刪除另一個帳戶的轉帳紀錄嗎？' : '確定要永久刪除這筆交易嗎？'}</strong>
+          {paired && <button type="button" onClick={() => {onDelete([editing.id, paired.id]); onClose();}}>同時刪除兩筆轉帳</button>}
+          <button type="button" onClick={() => {onDelete([editing.id]); onClose();}}>{paired ? '僅刪除此筆' : '確認刪除'}</button>
+          <button type="button" onClick={() => setDeleting(false)}>取消</button>
+        </div> :
+        <div className="entry-bottom safe-bottom">
+          {error && <p role="alert">{error}</p>}
+          <CalculatorKeypad expression={expression} onChange={changeExpression}
+            onConfirm={save} disabled={transferUnavailable} />
+        </div>}
+    </dialog>
   );
-};
+}

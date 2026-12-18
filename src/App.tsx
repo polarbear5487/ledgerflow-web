@@ -1,369 +1,137 @@
-import React, { useMemo, useState } from 'react';
-import {
-  BarChart3,
-  Eye,
-  EyeOff,
-  Home,
-  List,
-  Plus,
-  Settings,
-  Target,
-  Wallet,
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AudioLines, List, Plus, Target, TrendingUp } from 'lucide-react';
 import { useLedgerStore } from './store/useLedgerStore';
-import { accountBalance, formatMoney, netWorthSummary } from './engine/financeEngine';
-import type { Account, AccountGroup, Transaction } from './models/types';
-import { AccountIcon } from './components/AccountIcon';
+import type { Transaction } from './models/types';
 import { AddAccountModal } from './components/AddAccountModal';
 import { AccountDetailView } from './components/AccountDetailView';
 import { TransactionEditorModal } from './components/TransactionEditorModal';
-import { TransferModal } from './components/TransferModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TransactionsView } from './components/TransactionsView';
+import { HomeView, type Preset } from './components/HomeView';
+import { InsightsView, PlanView } from './components/Overview';
 
-type Tab = 'home' | 'insights' | 'transactions' | 'plan';
-type Metric = 'netWorth' | 'assets' | 'liabilities';
+const tabs = [
+  { id: 'home', label: '首頁', Icon: TrendingUp },
+  { id: 'insights', label: '洞察', Icon: AudioLines },
+  { id: 'transactions', label: '交易', Icon: List },
+  { id: 'plan', label: '計畫', Icon: Target },
+] as const;
+type Tab = typeof tabs[number]['id'];
+type Editor = { preselectedAccountId?: string; startTransfer?: boolean; editing?: Transaction };
 
 export default function App() {
   const store = useLedgerStore();
   const { data } = store;
+  const { primaryCurrency, exchangeRatesToPrimary: ratesToPrimary, theme = 'light' } = data.settings;
+  const [tab, setTab] = useState<Tab>('home');
+  const [masked, setMasked] = useState(false);
+  const [accountId, setAccountId] = useState<string>();
+  const [accountForm, setAccountForm] = useState<{ preset?: Preset; onCreated?: (id: string) => void }>();
+  const [settings, setSettings] = useState(false);
+  const [editor, setEditor] = useState<Editor>();
+  const [toast, setToast] = useState('');
+  const account = data.accounts.find(a => a.id === accountId);
 
-  const [activeTab, setActiveTab] = useState<Tab>('home');
-  const [metric, setMetric] = useState<Metric>('netWorth');
-  /** 僅存在記憶體中，重新開啟 PWA 即自動恢復明碼顯示 */
-  const [isAmountMasked, setIsAmountMasked] = useState(false);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#101013' : '#f2f2f7');
+  }, [theme]);
 
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-  const [showAddAccount, setShowAddAccount] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [txModalState, setTxModalState] = useState<{
-    open: boolean;
-    preselectedAccountId?: string;
-    editingTransaction?: Transaction;
-  }>({ open: false });
-  const [transferSourceId, setTransferSourceId] = useState<string | null>(null);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [tab, accountId]);
 
-  const summary = useMemo(
-    () =>
-      netWorthSummary(
-        data.accounts,
-        data.transactions,
-        data.settings.primaryCurrency,
-        data.settings.exchangeRatesToPrimary
-      ),
-    [data.accounts, data.transactions, data.settings]
-  );
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(''), 1700);
+    return () => window.clearTimeout(id);
+  }, [toast]);
 
-  const displayedMetricValue =
-    metric === 'netWorth'
-      ? summary.netWorth
-      : metric === 'assets'
-        ? summary.totalAssets
-        : summary.liabilities;
+  function openTab(id: Tab) {
+    setAccountId(undefined);
+    setTab(id);
+  }
 
-  const selectedAccount = data.accounts.find((a) => a.id === selectedAccountId);
-  const transferSource = data.accounts.find((a) => a.id === transferSourceId);
+  function add() {
+    if (!data.accounts.some(a => !a.isArchived)) {
+      setAccountForm({ onCreated: id => setEditor({ preselectedAccountId: id }) });
+      return;
+    }
+    setEditor({ preselectedAccountId: account?.isArchived ? undefined : account?.id });
+  }
 
-  const accountCategories = useMemo(
-    () => data.categories.filter((c) => c.scope === 'account'),
-    [data.categories]
-  );
-  const txCategories = useMemo(
-    () => data.categories.filter((c) => c.scope === 'transaction'),
-    [data.categories]
-  );
+  function edit(editing: Transaction) { setEditor({ editing }); }
 
-  const renderAccountGroup = (title: string, items: Account[], archived = false) => {
-    if (items.length === 0) return null;
-    return (
-      <div className="space-y-2">
-        <h3 className="text-xs font-semibold text-slate-400 px-1">{title}</h3>
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl divide-y divide-slate-800 overflow-hidden">
-          {items.map((acc) => {
-            const bal = accountBalance(acc, data.transactions);
-            return (
-              <button
-                key={acc.id}
-                type="button"
-                onClick={() => setSelectedAccountId(acc.id)}
-                className={`w-full px-4 py-3.5 flex items-center justify-between hover:bg-slate-800/50 transition text-left ${
-                  archived ? 'opacity-65' : ''
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <AccountIcon icon={acc.icon} color={acc.iconColor} />
-                  <div>
-                    <p className="text-sm font-medium">{acc.name}</p>
-                    {acc.tickerSymbol ? (
-                      <p className="text-xs text-slate-400">{acc.tickerSymbol}</p>
-                    ) : archived ? (
-                      <p className="text-xs text-slate-400">
-                        {acc.countInTotals ? '已封存（計入總額）' : '已封存（不計總額）'}
-                      </p>
-                    ) : null}
-                  </div>
-                </div>
-                <span className="font-mono text-sm font-semibold">
-                  {formatMoney(bal, acc.currency, isAmountMasked)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+  if (store.readError) {
+    return <main className="app-shell safe-top">
+      <div role="alert" className="storage-alert">
+        無法讀取此裝置的帳本。為保留原始資料，已暫停寫入。請確認瀏覽器允許本機儲存，再重新載入。
+        <button type="button" className="block mt-3" onClick={() => location.reload()}>重新載入</button>
       </div>
-    );
-  };
-
-  const activeByGroup = (g: AccountGroup) =>
-    data.accounts.filter((a) => !a.isArchived && a.group === g);
-
-  const archivedAccounts = data.accounts.filter((a) => a.isArchived);
+    </main>;
+  }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col max-w-xl mx-auto">
-      {/* 內容區 */}
-      <main className="flex-1 px-4 safe-top pb-28">
-        {activeTab === 'home' && selectedAccount ? (
-          <AccountDetailView
-            account={selectedAccount}
-            allTransactions={data.transactions}
-            primaryCurrency={data.settings.primaryCurrency}
-            ratesToPrimary={data.settings.exchangeRatesToPrimary}
-            isAmountMasked={isAmountMasked}
-            onBack={() => setSelectedAccountId(null)}
-            onAddTransaction={() =>
-              setTxModalState({ open: true, preselectedAccountId: selectedAccount.id })
-            }
-            onEditTransaction={(tx) => setTxModalState({ open: true, editingTransaction: tx })}
-            onOpenTransfer={() => setTransferSourceId(selectedAccount.id)}
-            onUpdateAccount={store.updateAccount}
-            onAddAdjustment={(adj) => store.saveTransaction(adj, false)}
-            onDeleteAccount={store.deleteAccountCascade}
-          />
-        ) : activeTab === 'home' ? (
-          <div className="space-y-5">
-            {/* 頂欄 */}
-            <header className="flex items-center justify-between pt-1">
-              <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                className="p-2 rounded-full bg-slate-900 border border-slate-800 text-slate-300"
-                aria-label="開啟設定"
-              >
-                <Settings className="w-5 h-5" />
-              </button>
-              <h1 className="font-bold text-base tracking-tight">LedgerFlow 淨值總覽</h1>
-              <button
-                type="button"
-                onClick={() => setShowAddAccount(true)}
-                className="p-2 rounded-full bg-blue-500 text-white"
-                aria-label="新增帳戶"
-              >
-                <Plus className="w-5 h-5" />
-              </button>
-            </header>
-
-            {data.accounts.length === 0 ? (
-              <div className="mt-14 bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-4">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-500/15 text-blue-400 flex items-center justify-center">
-                  <Wallet className="w-7 h-7" />
-                </div>
-                <h2 className="text-lg font-bold">建立你的第一個帳戶</h2>
-                <p className="text-sm text-slate-400">
-                  加入現金、銀行卡片、投資標的或負債，立即掌握跨幣別淨資產。
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowAddAccount(true)}
-                  className="px-6 py-3 rounded-2xl bg-blue-500 text-white text-sm font-semibold"
-                >
-                  新增帳戶
-                </button>
-              </div>
-            ) : (
-              <>
-                {/* 淨資產主卡片 */}
-                <section className="bg-gradient-to-br from-slate-900 to-slate-900/70 border border-slate-800 rounded-3xl p-5 space-y-4">
-                  <div className="grid grid-cols-3 gap-1 bg-slate-950/70 p-1 rounded-xl text-xs font-medium">
-                    {[
-                      { id: 'netWorth', label: '淨資產' },
-                      { id: 'assets', label: '總資產' },
-                      { id: 'liabilities', label: '總負債' },
-                    ].map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setMetric(item.id as Metric)}
-                        className={`py-1.5 rounded-lg transition ${
-                          metric === item.id ? 'bg-blue-500 text-white' : 'text-slate-400'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsAmountMasked((v) => !v)}
-                    className="w-full text-left space-y-1 group"
-                  >
-                    <div className="flex items-center justify-between text-xs text-slate-400">
-                      <span>
-                        {metric === 'netWorth' ? '淨資產' : metric === 'assets' ? '總資產' : '總負債'}
-                        （點擊遮蔽金額）
-                      </span>
-                      {isAmountMasked ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </div>
-                    <p className="text-4xl font-bold font-mono tracking-tight">
-                      {formatMoney(displayedMetricValue, data.settings.primaryCurrency, isAmountMasked)}
-                    </p>
-                  </button>
-
-                  <div className="flex justify-between text-xs text-slate-400 pt-2 border-t border-slate-800">
-                    <span>
-                      總資產 {formatMoney(summary.totalAssets, data.settings.primaryCurrency, isAmountMasked)}
-                    </span>
-                    <span>
-                      總負債 {formatMoney(summary.liabilities, data.settings.primaryCurrency, isAmountMasked)}
-                    </span>
-                  </div>
-                </section>
-
-                {/* 帳戶分組清單 */}
-                {renderAccountGroup('流動資產', activeByGroup('liquid'))}
-                {renderAccountGroup('非流動資產', activeByGroup('nonLiquid'))}
-                {renderAccountGroup('負債', activeByGroup('liability'))}
-                {renderAccountGroup('已封存', archivedAccounts, true)}
-              </>
-            )}
-          </div>
+    <div className="app-shell">
+      <main className="safe-top">
+        {store.writeFailed && <div role="alert" className="storage-alert">
+          裝置儲存失敗，重新整理會遺失本次變更。
+          <button className="underline" type="button" onClick={() => setSettings(true)}>開啟設定，匯出備份</button>
+        </div>}
+        {tab === 'home' && (account ? (
+          <AccountDetailView account={account} allTransactions={data.transactions}
+            categories={data.categories} merchants={data.merchants}
+            primaryCurrency={primaryCurrency} ratesToPrimary={ratesToPrimary}
+            isAmountMasked={masked} onBack={() => setAccountId(undefined)}
+            onAddTransaction={() => setEditor({ preselectedAccountId: account.id })}
+            onEditTransaction={edit}
+            onOpenTransfer={() => setEditor({ preselectedAccountId: account.id, startTransfer: true })}
+            onUpdateAccount={store.updateAccount} onAddAdjustment={adj => store.saveTransaction(adj, false)}
+            onDeleteAccount={store.deleteAccountCascade} />
         ) : (
-          <div className="mt-16 bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-2">
-            <h2 className="text-lg font-bold">
-              {activeTab === 'insights'
-                ? '洞察 Insights'
-                : activeTab === 'transactions'
-                  ? '交易列表 Transactions'
-                  : '計畫 Plan'}
-            </h2>
-            <p className="text-sm text-slate-400">
-              Phase 2 預定模組：期間圖表、多條件篩選搜尋、下鑽比較與預算／目標／定期交易管理。
-            </p>
-          </div>
-        )}
+          <HomeView data={data} masked={masked} onMask={() => setMasked(v => !v)}
+            onSettings={() => setSettings(true)} onAccount={setAccountId}
+            onCreate={preset => setAccountForm({ preset })} />
+        ))}
+        {tab === 'transactions' && <TransactionsView data={data} masked={masked} onEdit={edit} onAdd={add} />}
+        {tab === 'insights' && <InsightsView data={data} masked={masked} onAdd={add} />}
+        {tab === 'plan' && <PlanView />}
       </main>
 
-      {/* 底部 4 分頁 + 中央全域新增按鈕 */}
-      <nav className="fixed bottom-0 inset-x-0 bg-slate-900/90 backdrop-blur-xl border-t border-slate-800 safe-bottom z-30">
-        <div className="max-w-xl mx-auto px-3 pt-2 flex items-center justify-around">
-          {[
-            { id: 'home', label: '首頁', icon: Home },
-            { id: 'insights', label: '洞察', icon: BarChart3 },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(tab.id as Tab);
-                  setSelectedAccountId(null);
-                }}
-                className={`flex flex-col items-center gap-1 w-14 ${
-                  active ? 'text-blue-400' : 'text-slate-400'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px]">{tab.label}</span>
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setTxModalState({ open: true })}
-            className="w-12 h-12 -mt-4 rounded-full bg-blue-500 text-white shadow-lg shadow-blue-500/30 flex items-center justify-center active:scale-95 transition"
-            aria-label="新增交易"
-          >
-            <Plus className="w-6 h-6" />
-          </button>
-
-          {[
-            { id: 'transactions', label: '交易', icon: List },
-            { id: 'plan', label: '計畫', icon: Target },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(tab.id as Tab);
-                  setSelectedAccountId(null);
-                }}
-                className={`flex flex-col items-center gap-1 w-14 ${
-                  active ? 'text-blue-400' : 'text-slate-400'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px]">{tab.label}</span>
-              </button>
-            );
-          })}
+      <nav className="app-nav safe-bottom" aria-label="主要導覽">
+        <div>
+          {tabs.map(({ id, label, Icon }) => (
+            <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => openTab(id)}>
+              <Icon /><span>{label}</span>
+            </button>
+          ))}
+          <button type="button" onClick={add} aria-label="新增交易"><Plus /><span>新增</span></button>
         </div>
       </nav>
 
-      {/* Modals */}
-      {showAddAccount && (
-        <AddAccountModal
-          primaryCurrency={data.settings.primaryCurrency}
-          ratesToPrimary={data.settings.exchangeRatesToPrimary}
-          accountCategories={accountCategories}
-          nextSortOrder={data.accounts.length}
-          onClose={() => setShowAddAccount(false)}
-          onSave={store.addAccountWithStartingTx}
-        />
-      )}
-
-      {txModalState.open && (
-        <TransactionEditorModal
-          accounts={data.accounts}
-          allTransactions={data.transactions}
-          txCategories={txCategories}
-          merchants={data.merchants}
-          primaryCurrency={data.settings.primaryCurrency}
-          ratesToPrimary={data.settings.exchangeRatesToPrimary}
-          isProUnlocked={data.settings.isProUnlocked}
-          preselectedAccountId={txModalState.preselectedAccountId}
-          editingTransaction={txModalState.editingTransaction}
-          onClose={() => setTxModalState({ open: false })}
-          onUpsertMerchant={store.upsertMerchant}
-          onSave={store.saveTransaction}
-          onDelete={store.deleteTransactions}
-        />
-      )}
-
-      {transferSource && (
-        <TransferModal
-          sourceAccount={transferSource}
-          accounts={data.accounts}
-          primaryCurrency={data.settings.primaryCurrency}
-          ratesToPrimary={data.settings.exchangeRatesToPrimary}
-          onClose={() => setTransferSourceId(null)}
-          onSave={store.addTransactions}
-        />
-      )}
-
-      {showSettings && (
-        <SettingsModal
-          data={data}
-          onUpdateSettings={store.updateSettings}
-          onMergeRestore={store.mergeRestoreBackup}
-          onClose={() => setShowSettings(false)}
-        />
-      )}
+      {editor && <TransactionEditorModal {...editor} data={data}
+        onClose={() => setEditor(undefined)} onUpsertMerchant={store.upsertMerchant}
+        onAddAccount={onCreated => setAccountForm({ onCreated })}
+        onSave={rows => {
+          store.saveEntries(rows);
+          const debt = data.accounts.find(a => a.id === rows[0].accountId)?.group === 'liability';
+          const label = rows[0].kind === 'increase' ? (debt ? '新增債務' : '收入') : (debt ? '還款' : '支出');
+          setToast(editor.editing ? '已更新交易' : rows[0].kind === 'transfer' ? '已完成轉帳' :
+            '已記錄' + label);
+        }}
+        onDelete={ids => { store.deleteTransactions(ids); setToast('已刪除交易'); }}
+      />}
+      {accountForm && <AddAccountModal preset={accountForm.preset}
+        primaryCurrency={primaryCurrency} ratesToPrimary={ratesToPrimary}
+        accountCategories={data.categories.filter(c => c.scope === 'account')} nextSortOrder={data.accounts.length}
+        onClose={() => setAccountForm(undefined)}
+        onSave={(created, tx) => {
+          store.addAccountWithStartingTx(created, tx);
+          accountForm.onCreated?.(created.id);
+        }} />}
+      {settings && <SettingsModal data={data} onUpdateSettings={store.updateSettings}
+        onMergeRestore={store.mergeRestoreBackup} onClose={() => setSettings(false)} />}
+      {toast && !store.writeFailed && <div className="saved-toast" role="status">{toast}</div>}
     </div>
   );
 }
