@@ -1,0 +1,17 @@
+.tool-list { display: flex; flex-direction: column; }
+.tool-list .acc-row { text-align: left; }
+.tool-list .acc-row span, .tool-category button:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tool-list small { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
+.tool-list b { max-width: 50%; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.tool-sheet .acc-card { overflow-wrap: anywhere; }
+.tool-sheet .acc-padded .acc-row { margin-left: 0; padding-right: 0; }
+.tool-sheet button:disabled { opacity: .35; }
+.tool-sheet .tool-danger { color: var(--red); }
+.tool-sheet .tool-category { min-height: 48px; margin: 0; padding: 0 8px; gap: 4px; }
+.tool-category button, .tool-drag { min-height: 44px; display: grid; place-items: center; width: 40px; }
+.tool-category button:first-of-type { display: block; text-align: left; }
+.tool-category[data-child=true] { padding-left: 28px; font-size: 15px; }
+.tool-category[data-dragged=true] { background: var(--soft); }
+.tool-drag { touch-action: none; color: var(--faint); cursor: grab; user-select: none; -webkit-user-select: none; }
+.tool-output { text-align: center; gap: 5px; padding: 22px; font-size: 14px; color: var(--muted); }
+.tool-output strong { font-size: 30px; font-weight: 650; color: var(--ink); }

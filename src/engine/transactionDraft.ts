@@ -18,6 +18,7 @@ export interface TransactionDraft {
   percentMode: boolean;
   unitPrice: string;
   categoryId?: string;
+  subcategoryId?: string;
   merchantId?: string;
   note: string;
   dateTime: string;
@@ -167,7 +168,7 @@ export function buildTransactions(draft: TransactionDraft, ctx: DraftContext): T
     unitPrice,
     quantity,
     categoryId: draft.categoryId,
-    subcategoryId: editing?.categoryId === draft.categoryId ? editing?.subcategoryId : undefined,
+    subcategoryId: draft.subcategoryId,
     merchantId: draft.merchantId,
     note: draft.note.trim(),
     dateTime,

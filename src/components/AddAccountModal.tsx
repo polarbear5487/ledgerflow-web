@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
-import { CalendarDays, ChartNoAxesCombined, Check, Layers, Pencil, X } from 'lucide-react';
+import { CalendarDays, Check, Layers, Pencil, X } from 'lucide-react';
 import {
   SUPPORTED_CURRENCIES,
   type Account,
@@ -12,6 +12,8 @@ import { evaluateExpression, getExchangeRate } from '../engine/financeEngine';
 import { ACCOUNT_COLOR_OPTIONS, ACCOUNT_ICON_OPTIONS, AccountIcon } from './AccountIcon';
 import { CalculatorKeypad } from './CalculatorKeypad';
 import { localDateTime } from './EntryFields';
+import { quoteFields } from '../engine/ticker';
+import { PositionPreview, TickerInput, useMarketTicker } from './MarketTicker';
 import './account.css';
 
 interface Props {
@@ -45,13 +47,20 @@ export const AddAccountModal: React.FC<Props> = ({
 }) => {
   const sheet = useRef<HTMLDialogElement>(null);
   const [group, setGroup] = useState<AccountGroup>(preset?.group ?? 'liquid');
-  const [categoryId, setCategoryId] = useState(preset?.categoryId ?? accountCategories[0]?.id ?? 'acc-cat-0');
-  const [name, setName] = useState(preset?.name ?? '');
-  const [icon, setIcon] = useState(preset?.icon ?? 'banknote');
+  const ticker = useMarketTicker();
+  const { quote, symbol } = ticker;
+  const [customCategory, setCategoryId] = useState<string>();
+  const [customName, setName] = useState<string>();
+  const [customIcon, setIcon] = useState<string>();
+  const [customCurrency, setCurrency] = useState<string>();
+  const investment = quote?.symbol.startsWith('00') ? 'ETF' : '股票';
+  const categoryId = customCategory ?? (quote && accountCategories.find(c => c.name === investment)?.id) ??
+    accountCategories.find(c => c.id === preset?.categoryId)?.id ?? accountCategories[0]?.id ?? 'acc-cat-0';
+  const name = customName ?? quote?.name ?? preset?.name ?? '';
+  const icon = customIcon ?? (quote ? 'stock' : preset?.icon ?? 'banknote');
+  const currency = customCurrency ?? quote?.currency ?? primaryCurrency;
   const [iconColor, setIconColor] = useState(preset?.iconColor ?? '#0A84FF');
   const [showIcons, setShowIcons] = useState(false);
-  const [currency, setCurrency] = useState(primaryCurrency);
-  const [tickerSymbol, setTickerSymbol] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [expression, setExpression] = useState('');
   const [balanceDate, setBalanceDate] = useState(() => localDate(new Date()));
@@ -64,6 +73,7 @@ export const AddAccountModal: React.FC<Props> = ({
   }, []);
 
   const handleSubmit = () => {
+    if (ticker.busy) return setError('請稍候，正在查詢行情');
     const trimmedName = name.trim();
     if (!trimmedName) return setError('請輸入帳戶名稱');
     const startDate = new Date(`${balanceDate}T00:00:00`);
@@ -78,7 +88,7 @@ export const AddAccountModal: React.FC<Props> = ({
       return setError('起始餘額算式無效');
     }
 
-    const trimmedTicker = tickerSymbol.trim().toUpperCase();
+    const trimmedTicker = quote?.symbol ?? symbol;
     let buyPriceDec: Decimal | undefined;
     if (trimmedTicker) {
       try {
@@ -105,6 +115,7 @@ export const AddAccountModal: React.FC<Props> = ({
       purchasePrice: buyPriceDec?.toString(),
       quantity: derivedQty,
       latestMarketPrice: buyPriceDec?.toString(),
+      ...(quote?.currency === currency && quoteFields(quote)),
       balanceDate: isoDate,
       isArchived: false,
       countInTotals: true,
@@ -147,7 +158,7 @@ export const AddAccountModal: React.FC<Props> = ({
       <header className="acc-header">
         <button type="button" onClick={onClose} aria-label="取消新增帳戶"><X size={26} /></button>
         <h2 id="create-account-title">新增帳戶</h2>
-        <button type="button" onClick={handleSubmit} disabled={!name.trim()} aria-label="建立帳戶">
+        <button type="button" onClick={handleSubmit} disabled={!name.trim() || ticker.busy} aria-label="建立帳戶">
           <Check size={27} />
         </button>
       </header>
@@ -165,6 +176,7 @@ export const AddAccountModal: React.FC<Props> = ({
             </button>
           ))}
         </div>
+        <TickerInput ticker={ticker} currency={currency} purchase={purchasePrice} onPurchase={setPurchasePrice} />
         <div className="acc-card">
           <div className="acc-row acc-name">
             <button type="button" aria-label="選擇圖示與顏色" aria-expanded={showIcons} onClick={() => setShowIcons(!showIcons)}>
@@ -217,22 +229,6 @@ export const AddAccountModal: React.FC<Props> = ({
               <input type="date" aria-label="基準日期" value={balanceDate} onChange={(e) => setBalanceDate(e.target.value)} />
             </span>
           </label>
-          <label className="acc-row">
-            <ChartNoAxesCombined size={19} /> 行情代號
-            <input
-              type="text" aria-label="行情代號" placeholder="選填，如 2330.TW" autoCapitalize="characters"
-              value={tickerSymbol} onChange={(e) => setTickerSymbol(e.target.value)}
-            />
-          </label>
-          {tickerSymbol.trim() && (
-            <label className="acc-row">
-              買入均價
-              <input
-                type="number" inputMode="decimal" aria-label="買入均價" placeholder={currency}
-                value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)}
-              />
-            </label>
-          )}
         </div>
         <div className="acc-card">
           <div className="acc-row acc-amount">
@@ -240,17 +236,18 @@ export const AddAccountModal: React.FC<Props> = ({
               {SUPPORTED_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
             <div>
-              <span>起始餘額</span>
+              <span>{symbol ? '買入總成本' : '起始餘額'}</span>
               <output aria-label="起始餘額">{expression || '0'}</output>
             </div>
           </div>
+          {symbol && <PositionPreview quote={quote} purchase={purchasePrice} expression={expression} currency={currency} />}
         </div>
         <CalculatorKeypad
           expression={expression}
           onChange={(next) => { setError(''); setExpression(next); }}
           onConfirm={handleSubmit}
           confirmLabel="確認建立帳戶"
-          disabled={!name.trim()}
+          disabled={!name.trim() || ticker.busy}
         />
       </div>
     </dialog>

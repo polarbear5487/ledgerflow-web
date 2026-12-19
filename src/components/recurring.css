@@ -1,0 +1,38 @@
+.rec-overview { padding: 6px 14px 16px; }
+.rec-totals { display: flex; gap: 12px; padding: 20px 8px 0; }
+.rec-totals > div { flex: 1; min-width: 0; }
+.rec-totals small { display: block; font-size: 14px; color: var(--muted); }
+.rec-totals strong { font-size: clamp(18px, 5.5vw, 25px); line-height: 1.3; overflow-wrap: anywhere; }
+.rec-totals > div:only-child strong { font-size: 25px; }
+.rec-chart { display: flex; align-items: center; justify-content: space-around; gap: 10px; margin: 32px 4px 38px; }
+.rec-ring { width: 44%; max-width: 172px; aspect-ratio: 1; border-radius: 50%; padding: 0; display: grid; place-items: center; }
+.rec-ring::after { content: ''; width: 54%; aspect-ratio: 1; border-radius: 50%; background: var(--card); }
+.rec-legend { font-size: 14px; display: flex; align-items: center; gap: 3px; margin: 6px 0; }
+.rec-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.rec-legend span { color: var(--muted); margin-left: 4px; }
+.rec-units { display: flex; gap: 6px; margin-top: 18px; }
+.rec-units button {
+  flex: 1; border-radius: 24px; display: grid; place-items: center;
+  background: var(--soft); font-weight: 600; min-height: 40px;
+}
+.rec-units button[aria-pressed=true], .rec-amount button[aria-pressed=true] { background: var(--pill); color: var(--on-pill); }
+.rec-end { display: flex; gap: 6px; justify-content: space-around; align-items: center; font-size: 14px; }
+.rec-end input { background: var(--soft); color: var(--ink); padding: 5px; border-radius: 10px; }
+.rec-list { margin-top: 26px; }
+.rec-list .tx-amount small { color: var(--muted); font-weight: 400; margin-top: 2px; display: block; font-size: 12px; }
+.rec-hint { color: var(--muted); margin: 10px 8px 14px; font-size: 13px; line-height: 1.45; }
+.rec-direction { margin: 0 0 14px; }
+.rec-direction button { display: flex; justify-content: center; align-items: center; gap: 4px; min-height: 38px; }
+.rec-direction button[aria-pressed=true]:first-child { color: var(--red); }
+.rec-direction button[aria-pressed=true]:last-child { color: var(--green); }
+.rec-amount button { background: var(--soft); padding: 8px 13px; border-radius: 24px; font-weight: 650; }
+.rec-amount input { font-size: 24px; font-weight: 650; }
+.rec-editor .plan-row option { background: var(--card); color: var(--ink); }
+.rec-actions button:first-child { color: var(--blue); }
+.rec-actions button:last-child, .rec-confirm button:last-child { color: var(--red); }
+.rec-confirm p { color: var(--ink); text-align: center; padding: 6px 0 15px; }
+@media (max-width: 360px) {
+  .rec-overview { padding-inline: 10px; }
+  .rec-totals { padding-inline: 4px; }
+  .rec-end input { font-size: 14px; }
+}

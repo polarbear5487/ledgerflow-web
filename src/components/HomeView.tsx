@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
-  Banknote, ChartNoAxesCombined, ChevronDown, ChevronRight, CirclePlus, CreditCard, Eye, EyeOff,
+  Banknote, ChartLine, ChartPie, Coins, ChartNoAxesCombined, ChevronDown, ChevronRight, CirclePlus, CreditCard, Eye, EyeOff,
   House, Landmark, Plus, Settings, Wallet, type LucideIcon,
 } from 'lucide-react';
 import type { Account, LedgerStoreData } from '../models/types';
 import { accountBalance, formatMoney, netWorthSummary } from '../engine/financeEngine';
 import { AccountIcon } from './AccountIcon';
+import { BalancePlot, ChartTabs, Distribution, percentage } from './LedgerCharts';
+import { PeriodSelector, usePeriod } from './PeriodSelector';
+import { accountPortions, balanceHistory, type Metric } from '../engine/chartData';
+import { endOfDay } from '../engine/periods';
 import './home.css';
 
 export type Preset = Pick<Account, 'name' | 'icon' | 'iconColor' | 'categoryId' | 'group'>;
@@ -64,7 +68,12 @@ function FirstAccount({ onCreate }: Pick<Props, 'onCreate'>) {
 }
 
 const metrics = { netWorth:'淨資產', totalAssets:'總資產', liabilities:'總負債' };
-type Metric = keyof typeof metrics;
+type Chart = 'history' | 'category' | 'currency';
+const charts = [
+  { id: 'history' as const, label: '餘額走勢', Icon: ChartLine },
+  { id: 'category' as const, label: '帳戶分類分布', Icon: ChartPie },
+  { id: 'currency' as const, label: '幣別分布', Icon: Coins },
+];
 const groups = { liquid:'流動資產', nonLiquid:'非流動資產', liability:'負債', archived:'已封存' };
 
 export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate }: Props) {
@@ -72,8 +81,24 @@ export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const { accounts, transactions, settings } = data;
   const { primaryCurrency, exchangeRatesToPrimary } = settings;
-  const summary = useMemo(() => netWorthSummary(accounts, transactions, primaryCurrency, exchangeRatesToPrimary),
-    [accounts, transactions, settings]);
+  const [chart, setChart] = useState<Chart>('history');
+  const [selected, setSelected] = useState<string>();
+  const period = usePeriod(data, 'month');
+  const today = endOfDay(new Date());
+  const end = period.start <= today && period.end > today && period.kind !== 'all' ? today : period.end;
+  const history = useMemo(() => balanceHistory(data, metric), [data, metric]);
+  const summary = useMemo(() => netWorthSummary(accounts, transactions, primaryCurrency, exchangeRatesToPrimary, end),
+    [accounts, transactions, settings, end.getTime()]);
+  const portions = useMemo(() => chart === 'history' ? [] : accountPortions(data, metric, chart === 'currency', end),
+    [data, metric, chart, end.getTime()]);
+  const active = portions.find(item => item.id === selected);
+  const start = history.first && history.first > period.start ? history.first : period.start;
+  const opening = history.openingAt(start);
+  const change = summary[metric].minus(opening);
+  const percent = !settings.hidePercentages && percentage(change.abs(), opening);
+  const positive = change.gt(0);
+  const favorable = (metric === 'liabilities') !== positive;
+  const changeMetric = (metric: Metric) => { setMetric(metric); setSelected(undefined); };
   const money = (value: Decimal, currency = primaryCurrency) => formatMoney(value, currency, masked);
   const byCategory = new Map<string, Account[]>();
   for (const account of accounts) {
@@ -86,7 +111,7 @@ export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate
     <header className="topbar">
       <button type="button" aria-label="開啟設定" onClick={onSettings}><Settings size={23} /></button>
       {accounts.length ? <label className="metric-toggle">{metrics[metric]} <ChevronDown size={17} />
-        <select aria-label="首頁指標" value={metric} onChange={e => setMetric(e.target.value as Metric)}>
+        <select aria-label="首頁指標" value={metric} onChange={e => changeMetric(e.target.value as Metric)}>
           {Object.entries(metrics).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </label> : <h1>LedgerFlow</h1>}
@@ -98,10 +123,34 @@ export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate
           <strong>{money(summary[metric])}</strong>
           {masked ? <EyeOff size={20} /> : <Eye size={20} />}
         </button>
-        {!masked && <AssetBar data={data} metric={metric} />}
+        {!masked && <>
+          {start <= end && <div className="home-movement" style={{
+            color: change.isZero() ? 'var(--muted)' : favorable ? 'var(--green)' : 'var(--red)',
+          }}>
+            {change.isZero() ? '本期無變動' : (positive ? '↑ ' : '↓ ') + money(change.abs()) + (percent ? ' (' + percent + ')' : '')}
+          </div>}
+          <ChartTabs items={charts} value={chart} onChange={next => { setChart(next); setSelected(undefined); }} />
+          {chart === 'history' ? <>
+            <BalancePlot key={start.getTime() + '-' + end.getTime() + metric} range={{ start, end }}
+              balanceAt={history.balanceAt} currency={primaryCurrency} />
+            {accounts.some(a => a.tickerSymbol || a.currency !== primaryCurrency) &&
+              <small className="lf-chart-note">歷史餘額依最新市價與帳本匯率估算</small>}
+          </> : <>
+            <Distribution entries={portions} currency={primaryCurrency} hidePercent={settings.hidePercentages}
+              title={chart === 'category' ? '帳戶分類' : '幣別分布'}
+              onSelect={entry => setSelected(entry.id === selected ? undefined : entry.id)} />
+            {active && <div className="home-slice">
+              <p>{active.name} · {money(active.value)}</p>
+              {active.accounts.map(a => <button key={a.id} type="button" onClick={() => onAccount(a.id)}>
+                <span>{a.name}</span><b>{money(accountBalance(a, transactions, end), a.currency)}</b><ChevronRight size={15} />
+              </button>)}
+            </div>}
+          </>}
+          <PeriodSelector period={period} />
+        </>}
         <div className="home-totals">
           {Object.entries(metrics).filter(([id]) => id !== metric).map(([key, label]) => (
-            <button key={key} type="button" onClick={() => setMetric(key as Metric)}>
+            <button key={key} type="button" onClick={() => changeMetric(key as Metric)}>
               <span>{label}</span><b>{money(summary[key as Metric])}</b>
             </button>
           ))}
@@ -120,6 +169,8 @@ export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate
                 <button type="button" aria-expanded={open}
                   onClick={() => setCollapsed(open ? [...collapsed, id] : collapsed.filter(k => k !== id))}>
                   <span>{group === 'archived' ? '封存帳戶' : category ?? '其他'} · {items.length} 個帳戶</span>
+                  {!masked && group !== 'archived' && <b>{money(netWorthSummary(items, transactions, primaryCurrency,
+                    exchangeRatesToPrimary, end)[group === 'liability' ? 'liabilities' : 'totalAssets'])}</b>}
                   {open ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
                 </button>
                 {open && items.map(a => (
@@ -128,7 +179,7 @@ export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate
                     <span><strong>{a.name}</strong>
                       <small>{a.isArchived ? a.countInTotals ? '計入總額' : '不計總額' : a.tickerSymbol || a.currency}</small>
                     </span>
-                    <b>{money(accountBalance(a, transactions), a.currency)}</b><ChevronRight size={17} />
+                    <b>{money(accountBalance(a, transactions, end), a.currency)}</b><ChevronRight size={17} />
                   </button>
                 ))}
               </div>;
@@ -138,22 +189,4 @@ export function HomeView({ data, masked, onMask, onSettings, onAccount, onCreate
       })}
     </>}
   </>;
-}
-
-// 初期只有一天紀錄時顯示實際分佈，不推算過往走勢。
-function AssetBar({ data, metric }: { data: LedgerStoreData; metric: Metric }) {
-  const { accounts, transactions, settings } = data;
-  const balances = accounts.filter(a => (!a.isArchived || a.countInTotals) &&
-    (metric === 'liabilities' ? a.group === 'liability' : a.group !== 'liability'))
-    .map(a => ({ a, value: netWorthSummary([a], transactions, settings.primaryCurrency, settings.exchangeRatesToPrimary)
-      [metric === 'liabilities' ? 'liabilities' : 'totalAssets'] }));
-  if (balances.some(row => row.value.isNegative())) return null;
-  const total = balances.reduce((sum, row) => sum.plus(row.value), new Decimal(0));
-  if (total.isZero()) return null;
-  return <div className="asset-bar" aria-label={metric === 'liabilities' ? '負債分布' : '資產分布'}>
-    {balances.filter(row => row.value.gt(0)).map(({ a, value }) => (
-      <span key={a.id} style={{ background: a.iconColor, flex: value.div(total).toNumber() }}
-        title={a.name + ' ' + value.div(total).times(100).toFixed(1) + '%'} />
-    ))}
-  </div>;
 }

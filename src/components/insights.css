@@ -1,0 +1,11 @@
+.lf-change { display:flex; align-items:center; font-weight:600; gap:2px; overflow-wrap:anywhere; }
+.insights .comparison { gap:9px; }
+.insights .comparison b { text-align:right; }
+.insights .comparison .lf-change { font-size:12px; justify-content:end; }
+.lf-detail-close { display:flex; width:100%; align-items:center; justify-content:space-between; font-weight:600; color:var(--blue); min-height:36px; }
+.lf-insight-actions { margin-top:12px; display:flex; gap:8px; }
+.lf-insight-actions button { font-size:13px; background:var(--soft); border-radius:20px; color:var(--blue); min-height:42px; flex:1; font-weight:600; }
+.lf-insight-actions button:disabled { color:var(--muted); }
+.insights .segment button { padding-inline:10px; }
+.insights>.segment:first-child button { padding-inline:20px; }
+.insights .comparison>i { flex:none; }

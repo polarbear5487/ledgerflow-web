@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Decimal from 'decimal.js';
 import {
-  ArrowDown, ArrowLeftRight, ArrowUp, Check, NotepadText, Store, Target, Trash2, X,
+  ArrowDown, ArrowLeftRight, ArrowUp, Check, NotepadText, Store, Trash2, X,
 } from 'lucide-react';
 import { SUPPORTED_CURRENCIES, type LedgerStoreData, type Transaction } from '../models/types';
 import {
@@ -10,6 +10,8 @@ import {
 import { buildTransactions, resolveFlowAmounts, type TransactionDraft } from '../engine/transactionDraft';
 import { AccountPicker, CategoryPicker, DateRow, localDateTime } from './EntryFields';
 import { CalculatorKeypad, nextExpression } from './CalculatorKeypad';
+import { writeReceipt, type Attachments } from '../engine/attachments';
+import { EntryAttachments } from './EntryAttachments';
 import './editor.css';
 
 interface Props {
@@ -42,13 +44,18 @@ export function TransactionEditorModal({
   const [expression, setExpression] = useState(entry ? new Decimal(entry.percentChange ?? entry.amount).toFixed() : '');
   const [percent, setPercent] = useState(Boolean(entry?.percentChange));
   const [unitPrice, setUnitPrice] = useState(entry?.unitPrice ?? '');
-  const [categoryId, setCategoryId] = useState(entry?.categoryId);
+  const originalCategory = entry?.subcategoryId ?? entry?.categoryId;
+  const [categoryId, setCategoryId] = useState(originalCategory);
   const originalMerchant = merchants.find(m => m.id === entry?.merchantId)?.name ?? '';
   const [merchant, setMerchant] = useState(originalMerchant);
   const [note, setNote] = useState(entry?.note ?? '');
   const [countInBudget, setCountInBudget] = useState(entry?.countInBudget ?? true);
   const [date, setDate] = useState(() => localDateTime(entry ? new Date(entry.dateTime) : new Date()));
   const [error, setError] = useState('');
+  const [attachments,setAttachments] = useState<Attachments>({
+    placeName: entry?.placeName, latitude: entry?.latitude, longitude: entry?.longitude,
+  });
+  const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const sheet = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -108,25 +115,38 @@ export function TransactionEditorModal({
   function draft(): TransactionDraft {
     if (!account) throw new Error('請先選擇帳戶');
     if (!dateTime) throw new Error('請選擇有效的日期');
+    const parentId = categories.find(c => c.id === categoryId)?.parentId;
     return {
       kind, account, destination: transfer && !orphan ? destination : undefined,
       expression, percentMode: flow && percent, unitPrice, currency: inputCurrency,
-      dateTime, note, categoryId: flow ? categoryId : entry?.categoryId,
+      dateTime, note,
+      categoryId: flow ? parentId ?? categoryId : entry?.categoryId,
+      subcategoryId: flow ? (parentId ? categoryId : undefined) : entry?.subcategoryId,
       merchantId: entry?.merchantId, countInBudget,
     };
   }
 
-  function save() {
+  async function save() {
     if (submitted.current || deleting) return;
     try {
       const rows = buildTransactions(draft(), context);
-      if (flow && (!entry || merchant !== originalMerchant || categoryId !== entry.categoryId)) {
+      submitted.current = true;
+      if (flow) {
+        const { files, ...location } = attachments;
+        if (files) {
+          setSaving(true);
+          rows[0].receiptId = await writeReceipt(files);
+        }
+        Object.assign(rows[0], location);
+      }
+      if (flow && (!entry || merchant !== originalMerchant || categoryId !== originalCategory)) {
         rows[0].merchantId = onUpsertMerchant(merchant, categoryId);
       }
-      submitted.current = true;
       onSave(rows);
       onClose();
     } catch (err) {
+      submitted.current = false;
+      setSaving(false);
       setError(err instanceof Error ? err.message : '請檢查金額與帳戶');
     }
   }
@@ -156,8 +176,9 @@ export function TransactionEditorModal({
   const title = kind === 'startingValue' ? '起始餘額' : kind === 'adjustment' ? '估值調整' : '轉帳';
   return (
     <dialog className="entry-sheet" ref={sheet} data-kind={kind}
-      aria-label={editing ? '編輯交易' : '新增交易'} onCancel={onClose}
+      aria-label={editing ? '編輯交易' : '新增交易'} aria-busy={saving} onCancel={e => saving ? e.preventDefault() : onClose()}
       onKeyDown={e => {
+        if (saving) { e.preventDefault(); return; }
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || deleting) return;
         if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); save(); }
         if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -165,7 +186,7 @@ export function TransactionEditorModal({
         if (/^[0-9.+×÷⌫-]$/.test(key)) { e.preventDefault(); changeExpression(nextExpression(expression, key)); }
       }}>
       <header className="entry-header">
-        <button type="button" aria-label="取消交易" onClick={onClose}><X size={26} /></button>
+        <button type="button" aria-label="取消交易" disabled={saving} onClick={onClose}><X size={26} /></button>
         {fixed || (editing && transfer) ? <h2>{title}</h2> :
           <div className="entry-modes">
             {labels.filter(item => !(editing && item.id === 'transfer')).map(({ id, title, Icon }) => (
@@ -173,7 +194,7 @@ export function TransactionEditorModal({
                 onClick={() => switchKind(id)}><Icon size={30} strokeWidth={2.25} /></button>
             ))}
           </div>}
-        <button type="button" aria-label="儲存交易" disabled={!expression || deleting || transferUnavailable} onClick={save}>
+        <button type="button" aria-label="儲存交易" disabled={!expression || deleting || transferUnavailable || saving} onClick={save}>
           <Check size={27} />
         </button>
       </header>
@@ -231,10 +252,8 @@ export function TransactionEditorModal({
           <label className="entry-row entry-text"><NotepadText />
             <input type="text" aria-label="備註" value={note} placeholder="備註" onChange={e => setNote(e.target.value)} />
           </label>
-          {flow && <button type="button" role="switch" aria-checked={countInBudget} className="entry-row entry-budget"
-            onClick={() => setCountInBudget(!countInBudget)}>
-            <Target /><span>計入預算</span><i />
-          </button>}
+          {flow && <EntryAttachments receiptId={entry?.receiptId} attachments={attachments}
+            onChange={setAttachments} budget={countInBudget} onToggle={() => setCountInBudget(!countInBudget)} />}
         </div>
         {editing && <button type="button" className="entry-remove" onClick={() => setDeleting(true)}>
           <Trash2 size={18} />刪除此交易

@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { validateBackup } from './backup';
+import { cleanupRemovedReceipts } from '../engine/attachments';
+import { materializeRecurring } from '../engine/recurring';
+import { syncGoals } from '../engine/goals';
+import { refreshMarketPrices } from '../engine/ticker';
+import { addDays } from '../engine/periods';
 import type {
   Account,
   AppSettings,
@@ -42,6 +47,7 @@ function seedDefaultCategories(): Category[] {
 function createInitialStore(): LedgerStoreData {
   return {
     version: 1,
+    categoryVersion: 2,
     settings: {
       primaryCurrency: 'TWD',
       periodMode: 'calendar',
@@ -77,26 +83,84 @@ function loadStore() {
     }
     const categories = parsed.categories?.length ? parsed.categories : empty.categories;
     // 只為舊版的預設分類補上新捷徑，保留所有既有 ID。
-    const extra = empty.categories.filter((c) =>
+    const extra = parsed.categoryVersion === 2 ? [] : empty.categories.filter((c) =>
       c.scope === 'transaction' && c.sortOrder >= 9 &&
       !categories.some((item) => item.id === c.id || item.name === c.name)
     );
-    const data = { ...empty, ...parsed, categories: [...categories, ...extra] };
-    return { data, readError: false };
+    const data = { ...empty, ...parsed, categoryVersion: 2, categories: [...categories, ...extra],
+      settings: { ...empty.settings, ...parsed.settings,
+        exchangeRatesToPrimary: { ...empty.settings.exchangeRatesToPrimary, ...parsed.settings.exchangeRatesToPrimary } } };
+    validateBackup(data, []);
+    return { data: settle(data, new Date()), readError: false };
   } catch {
     // 不可將讀取失敗誤判為全新的帳本，否則下一次寫入會覆蓋原檔。
     return { data: empty, readError: true };
   }
 }
 
+function settle(data: LedgerStoreData, now: Date) {
+  return syncGoals(materializeRecurring(data, now), now);
+}
+
+export type ManagedPatch = Partial<Pick<LedgerStoreData,
+  'categories' | 'accounts' | 'transactions' | 'merchants' | 'budgets' | 'recurrings' | 'goals'>>;
+
 export function useLedgerStore() {
   const [initial] = useState(loadStore);
-  const [data, setData] = useState(initial.data);
+  const [data, commit] = useState(initial.data);
+  const setData = useCallback((fn: (previous: LedgerStoreData) => LedgerStoreData) => {
+    const now = new Date();
+    commit(prev => settle(fn(prev), now));
+  }, []);
+  const updateData = useCallback((patch: ManagedPatch) => setData(prev => ({ ...prev, ...patch })), [setData]);
+  const latest = useRef(data);
+  latest.current = data;
   const [writeFailed, setWriteFailed] = useState(false);
+  const persistedRows = useRef(initial.data.transactions);
+  const [clock, setClock] = useState(new Date());
+
+  useEffect(() => {
+    if (initial.readError) return;
+    let disposed = false;
+    let timer: number;
+    function wake() {
+      if (document.hidden) return;
+      const now = new Date();
+      setClock(now);
+      commit(prev => settle(prev, now));
+      window.clearTimeout(timer);
+      timer = window.setTimeout(wake, addDays(now, 1).getTime() - now.getTime() + 250);
+      if (!navigator.onLine) return;
+      const snapshot = latest.current.accounts;
+      void refreshMarketPrices(snapshot).then(updates => {
+        if (disposed || !updates.length) return;
+        setData(prev => ({ ...prev, accounts: prev.accounts.map(a => {
+          const patch = updates.find(x => x.id === a.id);
+          if (!patch || a.isArchived || a.marketPriceSource !== patch.marketPriceSource ||
+            a.tickerSymbol !== snapshot.find(s => s.id === a.id)?.tickerSymbol ||
+            (patch.marketPriceUpdatedAt ?? '') <= (a.marketPriceUpdatedAt ?? '')) return a;
+          return { ...a, ...patch };
+        }) }));
+      }).catch(() => { /* 連線失敗時保留原價。 */ });
+    }
+    wake();
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', wake);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('pageshow', wake);
+    };
+  }, [initial.readError, setData]);
   useEffect(() => {
     if (initial.readError) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      cleanupRemovedReceipts(persistedRows.current, data.transactions);
+      persistedRows.current = data.transactions;
       setWriteFailed(false);
     } catch {
       setWriteFailed(true);
@@ -131,6 +195,7 @@ export function useLedgerStore() {
       ...prev,
       accounts: prev.accounts.filter((a) => a.id !== accountId),
       transactions: prev.transactions.filter((t) => t.accountId !== accountId),
+      recurrings: prev.recurrings.map(r => r.accountId === accountId ? { ...r, isPaused: true } : r),
     }));
   }, []);
 
@@ -202,28 +267,42 @@ export function useLedgerStore() {
       next.forEach((item) => map.set(item.id, item));
       return Array.from(map.values());
     };
-    setData((prev) => ({
-      version: prev.version,
-      settings: {
-        ...prev.settings,
-        ...incoming.settings,
-        exchangeRatesToPrimary: {
-          ...prev.settings.exchangeRatesToPrimary,
-          ...incoming.settings?.exchangeRatesToPrimary,
+    setData((prev) => {
+      const receiptIds = new Map(prev.transactions.map(t => [t.id, t.receiptId]));
+      const covers = new Map(prev.goals.map(g => [g.id, g.coverImage]));
+      const cursors = new Map(prev.recurrings.map(r => [r.id, r.lastMaterializedDate]));
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          ...incoming.settings,
+          exchangeRatesToPrimary: {
+            ...prev.settings.exchangeRatesToPrimary,
+            ...incoming.settings?.exchangeRatesToPrimary,
+          },
         },
-      },
-      accounts: mergeById(prev.accounts, incoming.accounts),
-      transactions: mergeById(prev.transactions, incoming.transactions),
-      categories: mergeById(prev.categories, incoming.categories),
-      merchants: mergeById(prev.merchants, incoming.merchants),
-      budgets: mergeById(prev.budgets, incoming.budgets),
-      goals: mergeById(prev.goals, incoming.goals),
-      recurrings: mergeById(prev.recurrings, incoming.recurrings),
-    }));
+        accounts: mergeById(prev.accounts, incoming.accounts),
+        transactions: mergeById(prev.transactions, incoming.transactions?.map(t => ({
+          ...t, receiptId: receiptIds.get(t.id),
+        }))),
+        categories: mergeById(prev.categories, incoming.categories),
+        merchants: mergeById(prev.merchants, incoming.merchants),
+        budgets: mergeById(prev.budgets, incoming.budgets),
+        goals: mergeById(prev.goals, incoming.goals?.map(g => ({
+          ...g, coverImage: covers.get(g.id),
+        }))),
+        recurrings: mergeById(prev.recurrings, incoming.recurrings?.map(rule => {
+          const last = cursors.get(rule.id);
+          return last && last > (rule.lastMaterializedDate ?? '') ? { ...rule, lastMaterializedDate: last } : rule;
+        })),
+      };
+    });
   }, [data.accounts]);
 
   return {
     data,
+    clock,
+    updateData,
     updateSettings,
     addAccountWithStartingTx,
     updateAccount,

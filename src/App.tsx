@@ -8,7 +8,11 @@ import { TransactionEditorModal } from './components/TransactionEditorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TransactionsView } from './components/TransactionsView';
 import { HomeView, type Preset } from './components/HomeView';
-import { InsightsView, PlanView } from './components/Overview';
+import { InsightsView } from './components/Overview';
+import { Plans, type PlanTab } from './components/Plans';
+import { PlanNotices } from './components/PlanNotices';
+import { useHaptics } from './components/haptics';
+import type { ListFilters } from './engine/transactionList';
 
 const tabs = [
   { id: 'home', label: '首頁', Icon: TrendingUp },
@@ -24,6 +28,9 @@ export default function App() {
   const { data } = store;
   const { primaryCurrency, exchangeRatesToPrimary: ratesToPrimary, theme = 'light' } = data.settings;
   const [tab, setTab] = useState<Tab>('home');
+  const [planTab, setPlanTab] = useState<PlanTab>('budgets');
+  const [filters, setFilters] = useState<ListFilters>();
+  useHaptics(data.settings.haptics !== false);
   const [masked, setMasked] = useState(false);
   const [accountId, setAccountId] = useState<string>();
   const [accountForm, setAccountForm] = useState<{ preset?: Preset; onCreated?: (id: string) => void }>();
@@ -48,8 +55,20 @@ export default function App() {
   }, [toast]);
 
   function openTab(id: Tab) {
+    if (id !== 'transactions') setFilters(undefined);
     setAccountId(undefined);
     setTab(id);
+  }
+
+  function showTransactions(selection: ListFilters) {
+    setSettings(false);
+    setFilters(selection);
+    openTab('transactions');
+  }
+
+  function openPlan(id: PlanTab) {
+    setPlanTab(id);
+    openTab('plan');
   }
 
   function add() {
@@ -78,6 +97,7 @@ export default function App() {
           裝置儲存失敗，重新整理會遺失本次變更。
           <button className="underline" type="button" onClick={() => setSettings(true)}>開啟設定，匯出備份</button>
         </div>}
+        {tab === 'home' && !account && !masked && <PlanNotices data={data} now={store.clock} onOpen={openPlan}/>}
         {tab === 'home' && (account ? (
           <AccountDetailView account={account} allTransactions={data.transactions}
             categories={data.categories} merchants={data.merchants}
@@ -93,9 +113,11 @@ export default function App() {
             onSettings={() => setSettings(true)} onAccount={setAccountId}
             onCreate={preset => setAccountForm({ preset })} />
         ))}
-        {tab === 'transactions' && <TransactionsView data={data} masked={masked} onEdit={edit} onAdd={add} />}
-        {tab === 'insights' && <InsightsView data={data} masked={masked} onAdd={add} />}
-        {tab === 'plan' && <PlanView />}
+        {tab === 'transactions' && <TransactionsView data={data} masked={masked} onEdit={edit} onAdd={add}
+          initialFilters={filters} onOpenPlans={() => openPlan('budgets')} onOpenRecurring={() => openPlan('recurrings')} />}
+        {tab === 'insights' && <InsightsView data={data} masked={masked} onAdd={add} onShow={showTransactions} />}
+        {tab === 'plan' && <Plans key={planTab} data={data} masked={masked} tab={planTab} onTab={setPlanTab}
+          onUpdate={store.updateData} onUpsertMerchant={store.upsertMerchant} onAddAccount={() => setAccountForm({})} />}
       </main>
 
       <nav className="app-nav safe-bottom" aria-label="主要導覽">
@@ -130,6 +152,7 @@ export default function App() {
           accountForm.onCreated?.(created.id);
         }} />}
       {settings && <SettingsModal data={data} onUpdateSettings={store.updateSettings}
+        onUpdate={store.updateData} masked={masked} onMerchant={merchantId => showTransactions({merchantId})}
         onMergeRestore={store.mergeRestoreBackup} onClose={() => setSettings(false)} />}
       {toast && !store.writeFailed && <div className="saved-toast" role="status">{toast}</div>}
     </div>

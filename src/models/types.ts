@@ -23,6 +23,8 @@ export interface Account {
   quantity?: string;
   latestMarketPrice?: string;
   marketPriceUpdatedAt?: string;
+  marketPriceDate?: string;
+  marketPriceSource?: 'twse' | 'finmind' | 'manual';
   balanceDate: string;
   isArchived: boolean;
   countInTotals: boolean;
@@ -48,6 +50,9 @@ export interface Transaction {
   note: string;
   dateTime: string;
   placeId?: string;
+  placeName?: string;
+  latitude?: string;
+  longitude?: string;
   receiptId?: string;
   countInBudget: boolean;
   transferPairId?: string;
@@ -84,6 +89,9 @@ export interface Budget {
   direction: BudgetDirection;
   resetPeriod: BudgetResetPeriod;
   resetDay: number;
+  followMonthStart?: boolean;
+  startDate?: string;
+  endDate?: string;
   scopeType: BudgetScopeType;
   scopeAccountGroup?: AccountGroup;
   scopeAccountCategoryId?: string;
@@ -103,6 +111,10 @@ export interface Budget {
 
 export interface Goal {
   id: string;
+  currency?: string;
+  coverColor?: string;
+  coverImage?: string;
+  completedAt?: string;
   name: string;
   targetAmount: string;
   trackBasis: GoalTrackBasis;
@@ -116,6 +128,10 @@ export interface Goal {
 
 export interface RecurringTransaction {
   id: string;
+  name?: string;
+  isPaused?: boolean;
+  countInBudget?: boolean;
+  customUnit?: 'day' | 'week' | 'month' | 'year';
   frequency: RecurringFrequency;
   customInterval: number;
   accountId: string;
@@ -133,6 +149,9 @@ export interface RecurringTransaction {
 }
 
 export interface AppSettings {
+  monthStartDay?: number;
+  recurringReminders?: boolean;
+  haptics?: boolean;
   theme?: 'light' | 'dark';
   primaryCurrency: string;
   periodMode: PeriodMode;
@@ -143,6 +162,7 @@ export interface AppSettings {
 
 export interface LedgerStoreData {
   version: number;
+  categoryVersion?: number;
   settings: AppSettings;
   accounts: Account[];
   transactions: Transaction[];

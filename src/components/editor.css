@@ -108,3 +108,35 @@ html[data-theme=dark] .entry-sheet {
   .entry-scroll { flex:none; overflow:visible; }
   .entry-header { position:sticky; top:0; background:var(--bg); z-index:1; }
 }
+.entry-sheet[aria-busy=true] { pointer-events:none; opacity:.8; }
+.entry-extras { padding:10px 14px; }
+.entry-extras>button { flex:1; min-width:0; display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--muted); }
+.entry-extras>button>span { display:grid; place-items:center; margin:0 auto 4px; width:42px; height:42px; border-radius:50%; background:var(--soft); }
+.entry-extras>button[data-active=true] { color:var(--ink); }
+.entry-extras>button[data-active=true]>span { background:var(--blue); color:white; }
+.entry-extras>button[aria-checked=true]>span { background:#af5dda; }
+.attach-sheet {
+  width:min(100%,490px); max-width:none; max-height:85dvh; padding:0; border:0;
+  position:fixed; inset:0; margin:auto auto 0; border-radius:20px 20px 0 0; overflow:auto;
+  font-size:16px; background:var(--bg); color:var(--ink);
+}
+.attach-sheet::backdrop { background:#0008; }
+.attach-sheet header { position:sticky; top:0; background:var(--bg); z-index:1; }
+.attach-sheet section { padding:0 16px max(22px,env(safe-area-inset-bottom)); }
+.attach-sheet p { color:var(--muted); padding:8px 6px; font-size:14px; }
+.attach-sheet button:not(header button), .attach-preview a { color:var(--blue); }
+.attach-sheet [role=alert] { color:var(--red); }
+.attach-preview, .attach-locate, .attach-name, .attach-sources label {
+  display:flex; align-items:center; gap:8px; width:100%; min-height:48px; background:var(--card);
+  margin-top:8px; padding:8px 14px; border-radius:14px; overflow:hidden;
+}
+.attach-sheet .attach-name[type=text] { background:var(--card); padding:8px 14px; }
+.attach-preview>a { flex:1; min-width:0; display:flex; align-items:center; gap:10px; }
+.attach-preview>a>span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.attach-preview img { width:48px; height:56px; object-fit:cover; border-radius:8px; }
+.attach-preview button { min-width:36px; min-height:44px; display:grid; place-items:center; }
+.attach-sheet .attach-preview button:last-of-type { color:var(--red); }
+.attach-sources { display:flex; gap:10px; }
+.attach-sources label { position:relative; justify-content:center; font-size:14px; color:var(--blue); padding:14px 4px; }
+.attach-sources input { opacity:0; position:absolute; inset:0; width:100%; cursor:pointer; }
+.attach-sources label:focus-within { outline:2px solid var(--blue); }

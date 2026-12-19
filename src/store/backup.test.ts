@@ -38,6 +38,13 @@ describe('v1 帳本合併前驗證', () => {
     ['只有 ID 的帳戶', { accounts: [{ id: account.id }] }],
     ['帳戶 ID 重複', { accounts: [account, account] }],
     ['交易 ID 重複', { transactions: [tx, tx] }],
+    ['起始日過小', { settings: { ...settings, monthStartDay: 0 } }],
+    ['起始日過大', { settings: { ...settings, monthStartDay: 32 } }],
+    ['無效的觸覺回饋', { settings: { ...settings, haptics: 'true' } }],
+    ['不完整的預算', { budgets: [{ id: 'b' }] }],
+    ['目標金額為零', { goals: [{ id: 'g', name: '房屋', targetAmount: '0', startDate: '2026-12-19', trackBasis: 'totalNetWorth' }] }],
+    ['定期交易負百分比', { recurrings: [{ id: 'r', accountId: 'debt', amount: '10', percentChange: '-1',
+      startDate: '2026-12-19', direction: 'decrease', frequency: 'monthly', note: '' }] }],
     ['零匯率', { settings: { ...settings, exchangeRatesToPrimary: { TWD: '1', USD: '0' } } }],
   ])('拒絕%s', (_, patch) => {
     expect(() => validateBackup({ ...backup, ...patch }, [account])).toThrow();

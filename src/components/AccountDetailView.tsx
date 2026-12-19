@@ -13,6 +13,7 @@ import {
 } from '../engine/financeEngine';
 import { AccountIcon } from './AccountIcon';
 import { RowIcon } from './TransactionsView';
+import { AccountQuote } from './MarketTicker';
 import './account.css';
 
 interface Props {
@@ -88,6 +89,8 @@ export const AccountDetailView: React.FC<Props> = ({
       onUpdateAccount(account.id, {
         latestMarketPrice: targetVal.toString(),
         marketPriceUpdatedAt: new Date().toISOString(),
+        marketPriceSource: 'manual',
+        marketPriceDate: undefined,
       });
       setAction(null);
       return;
@@ -196,7 +199,7 @@ export const AccountDetailView: React.FC<Props> = ({
               </label>
               {error && <p className="acc-danger" role="alert">{error}</p>}
               <p className="acc-description">
-                {perf ? '按持有數量重新計算市值與損益，持有數量和交易紀錄不變。' : '差額將記為一筆估值調整。'}
+                {perf ? '儲存後會改用手動市價，持有數量和交易紀錄不變。' : '差額將記為一筆估值調整。'}
               </p>
               <div className="acc-actions">
                 <button type="button" onClick={() => setAction(null)}>取消</button>
@@ -245,8 +248,9 @@ export const AccountDetailView: React.FC<Props> = ({
               <dt>每單位市價</dt><dd>{isAmountMasked ? '••••••' : `${account.currency} ${unitPrice.toFixed()}`}</dd>
               <dt>平均買入價</dt><dd>{money(perf.averageBuyPrice)}</dd>
               <dt>未實現損益</dt><dd>{money(perf.unrealizedPnL)}</dd>
+              <dt>報酬率</dt><dd>{isAmountMasked ? '••••••' : perf.returnRatePercent.toFixed(2) + '%'}</dd>
             </dl>
-            {perf.isStaleOrOffline && <p className="acc-description">行情尚未更新，顯示最後已知市價。</p>}
+            <AccountQuote account={account} stale={perf.isStaleOrOffline} onUpdate={onUpdateAccount} />
           </div>
         </section>
       )}

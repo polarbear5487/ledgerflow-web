@@ -206,3 +206,20 @@
 .acc-market { display: grid; grid-template-columns: max-content 1fr; gap: 8px; }
 .acc-market dt { color: var(--muted); }
 .acc-market dd { text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+
+.ticker-card .acc-row > label { display: flex; gap: 10px; align-items: center; }
+.ticker-card label svg, .ticker-card .acc-row button { color: var(--muted); }
+.ticker-card .acc-row button { min-height: 42px; }
+.ticker-card .acc-row + .acc-row, .ticker-status + .acc-row { border-top: 1px solid var(--line); }
+.ticker-status, .ticker-summary { font-size: 14px; padding: 0 16px 12px; color: var(--muted); }
+.ticker-status button, .ticker-detail button { color: var(--blue); font-weight: 600; min-height: 40px; text-align: left; }
+.ticker-quote, .ticker-summary, .ticker-detail { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.ticker-quote { padding-block: 10px 2px; border-top: 1px solid var(--line); }
+.ticker-quote > div { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.ticker-quote > div + div { text-align: right; flex-shrink: 0; }
+.ticker-quote strong { font-size: 17px; color: var(--ink); font-weight: 650; }
+.ticker-card .acc-row > span, .ticker-quote > div + div > span:last-of-type { font-size: 14px; font-weight: 600; }
+.ticker-summary { flex-wrap: wrap; }
+.ticker-summary strong { color: var(--ink); font-weight: 600; }
+.ticker-detail { border-top: 1px solid var(--line); padding-top: 6px; font-size: 14px; color: var(--muted); flex-wrap: wrap; }
+.ticker-detail button { display: flex; align-items: center; gap: 5px; }
